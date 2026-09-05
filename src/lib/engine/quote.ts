@@ -239,7 +239,7 @@ function draftItem(
  * that can never be presented as a clean complete set. It is the number that
  * makes "permanently impaired" mean something in dollars.
  */
-function completedTwin(item: Item, set: RecognizedSet): Item {
+export function completedTwin(item: Item, set: RecognizedSet): Item {
   const members = new Set(set.members.map((m) => m as string));
   const cells = item.cells.map<SignatureCell>((cell) => {
     if (cell.presence !== 'ABSENT') return cell;
