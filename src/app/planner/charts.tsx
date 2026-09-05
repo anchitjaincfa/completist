@@ -219,10 +219,13 @@ export function FrontierChart({
         >
           COMPLETION DATE →
         </text>
+        {/* Anchored to the plot's left edge, not to its inset minus a
+            constant: `textAnchor="end"` at x - 10 pushed the string left of
+            x=0 and the viewBox clipped it to "OTAL COST". */}
         <text
           x={FRONTIER_PLOT.x - 10}
           y={FRONTIER_PLOT.y - 11}
-          textAnchor="end"
+          textAnchor="start"
           fontSize={9.5}
           letterSpacing="1.4"
           fontFamily={AXIS_FONT}
