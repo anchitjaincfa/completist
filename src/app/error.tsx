@@ -1,6 +1,16 @@
 'use client';
 
-import { Button, Card, CardBody, CardFooter, CardHeader, CardTitle } from '@/lib/ui/primitives';
+import Link from 'next/link';
+
+import {
+  Button,
+  buttonClasses,
+  Card,
+  CardBody,
+  CardFooter,
+  CardHeader,
+  CardTitle,
+} from '@/lib/ui/primitives';
 
 /**
  * Without this file an unhandled throw in a server component renders a blank
@@ -39,9 +49,9 @@ export default function GlobalError({
             <Button variant="primary" onClick={reset}>
               Retry this view
             </Button>
-            <Button variant="ghost" onClick={() => window.location.assign('/')}>
+            <Link href="/" className={buttonClasses('ghost')}>
               Back to the cockpit
-            </Button>
+            </Link>
           </div>
         </CardBody>
         <CardFooter>
