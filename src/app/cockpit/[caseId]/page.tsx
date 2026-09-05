@@ -16,7 +16,14 @@ import type {
   SignatureCell,
   Signer,
 } from '@/lib/domain/types';
-import type { HarmVerdict, Plan, PlanningResult, ValuationLine } from '@/lib/domain/results';
+import type {
+  HarmVerdict,
+  LegKind,
+  Plan,
+  PlanningResult,
+  ValuationLine,
+} from '@/lib/domain/results';
+import { decodeScenario, describeScenario } from '@/lib/engine/overlay';
 import { world, runnerById, signerById } from '@/lib/world';
 import { Countdown, DateText, Money, MoneyShort, Pct, SimBadge } from '@/lib/ui/format';
 import {
@@ -27,6 +34,7 @@ import {
   CardHeader,
   CardTitle,
   DefinitionList,
+  EmptyState,
   ProgressMeter,
   StatTile,
   TBody,
@@ -133,6 +141,66 @@ const LINE_TONE: Readonly<Record<ValuationLine['kind'], BadgeVariant>> = {
 };
 
 const humanise = (s: string): string => s.replace(/_/g, ' ').toLowerCase();
+
+/**
+ * Counts read as English, or they read as a bug.
+ *
+ * "1 plans · 1 frontier points · 1 entries" was live on this page. One local
+ * helper, no dependency, and a count can never disagree with its noun again.
+ */
+const pluralise = (n: number, singular: string, plural = `${singular}s`): string =>
+  `${n} ${n === 1 ? singular : plural}`;
+
+/**
+ * A leg's kind, said in words.
+ *
+ * Every collecting leg is SIGNING, so a raw `kind` column repeated the city the
+ * reader had just read and told them nothing. The terminal RETURN leg is the
+ * one that genuinely differs -- no signers, no fee -- and it is the journey
+ * home rather than a stop, so that is the distinction these rows draw.
+ */
+const LEG_KIND_LABEL: Readonly<Record<LegKind, string>> = {
+  SIGNING: 'Signing stop',
+  TRANSFER: 'Transfer',
+  AUTHENTICATION: 'Authentication',
+  RETURN: 'Journey home',
+};
+
+/**
+ * Completability and the harm gate answer different questions, and only one of
+ * them deserves a headline at a time.
+ *
+ * The harm gate is never told the set is unreachable, so on a permanently
+ * incomplete case it cheerfully returns PROCEED -- and the header badged
+ * "Structurally infeasible" beside "Proceed", which reads as the product
+ * arguing with itself rather than as two findings. When the set cannot be
+ * finished, that IS the answer; the harm reasons stay on the page below as
+ * supporting detail about what completing it WOULD cost. Presentation only --
+ * the engine still computes both, and both are still shown.
+ */
+function completionIsOffTheTable(detail: CaseDetail): boolean {
+  const verdict = detail.completability.verdict;
+  if (verdict === 'PERMANENTLY_INCOMPLETE' || verdict === 'PERMANENTLY_IMPAIRED') return true;
+  const kind = detail.planning.kind;
+  return (
+    kind === 'STRUCTURALLY_INFEASIBLE' ||
+    kind === 'TIME_INFEASIBLE' ||
+    kind === 'BUDGET_INFEASIBLE'
+  );
+}
+
+type PlanLegRow = Plan['legs'][number];
+
+const legHeadline = (leg: PlanLegRow): string =>
+  leg.kind === 'RETURN' ? 'Return to the desk' : leg.city;
+
+const legSubline = (leg: PlanLegRow): string => {
+  if (leg.kind === 'RETURN') return `Journey home · from ${leg.city}`;
+  if (leg.signerIds.length > 0) {
+    return `${LEG_KIND_LABEL[leg.kind]} · ${pluralise(leg.signerIds.length, 'signature')}`;
+  }
+  return LEG_KIND_LABEL[leg.kind];
+};
 
 /* ------------------------------------------------------------ section shell */
 
@@ -378,7 +446,7 @@ function CustodyLedger({ detail }: { detail: CaseDetail }) {
       <CardHeader>
         <CardTitle>Custody ledger</CardTitle>
         <span className="font-mono text-[10px] tracking-[0.1em] text-ink-faint uppercase">
-          {events.length} entries · append-only
+          {pluralise(events.length, 'entry', 'entries')} · append-only
         </span>
       </CardHeader>
       <CardBody>
@@ -389,7 +457,7 @@ function CustodyLedger({ detail }: { detail: CaseDetail }) {
             <>
               {' '}
               <span className="font-medium text-ink">
-                {loudCount} {loudCount === 1 ? 'entry is' : 'entries are'} marked
+                {pluralise(loudCount, 'entry', 'entries')} {loudCount === 1 ? 'is' : 'are'} marked
               </span>{' '}
               — those are the ones that changed what this case could ever be.
             </>
@@ -668,6 +736,39 @@ function ValuationPanel({ detail }: { detail: CaseDetail }) {
 
 /* -------------------------------------------------------------------- plans */
 
+/**
+ * The best rejected alternative for a leg, worded honestly.
+ *
+ * The delta is all-in, not a fee comparison, so a NEGATIVE delta is a real and
+ * interesting case: the other window quoted less in fees and still lost, on
+ * transfer or on timing. Printing "worse" over a negative number would be a
+ * lie, so each sign gets its own sentence.
+ */
+function RejectedNote({ leg }: { leg: PlanLegRow }) {
+  if (leg.rejectedAlternative === null || leg.rejectedAlternative === '') return null;
+  const delta = leg.rejectedDeltaCents;
+  return (
+    <span className="mt-1 block text-ink-faint">
+      Rejected: {leg.rejectedAlternative}
+      {delta === null ? (
+        '.'
+      ) : delta > 0 ? (
+        <>
+          {' — '}
+          <Money cents={delta} /> more, all in.
+        </>
+      ) : delta < 0 ? (
+        <>
+          {' — '}
+          <Money cents={-delta} /> cheaper on fees, but it lost this leg on transfer or timing.
+        </>
+      ) : (
+        <>{' — the same money all in; this one wins on timing.'}</>
+      )}
+    </span>
+  );
+}
+
 function PlanLegsTable({ plan }: { plan: Plan }) {
   return (
     <Table caption="Legs of the plan, in the order the item travels.">
@@ -687,9 +788,9 @@ function PlanLegsTable({ plan }: { plan: Plan }) {
           <TR key={leg.index}>
             <TD numeric>{leg.index + 1}</TD>
             <TD>
-              <span className="block font-medium text-ink">{leg.label}</span>
+              <span className="block font-medium text-ink">{legHeadline(leg)}</span>
               <span className="mt-0.5 block font-mono text-[10px] tracking-[0.08em] text-ink-faint uppercase">
-                {humanise(leg.kind)} · {leg.city}
+                {legSubline(leg)}
               </span>
             </TD>
             <TD>{holderName(leg.holderId)}</TD>
@@ -705,17 +806,7 @@ function PlanLegsTable({ plan }: { plan: Plan }) {
             <TD>
               <span className="block max-w-[24rem] text-xs leading-5 whitespace-normal text-ink-muted">
                 {leg.rationale}
-                {leg.rejectedAlternative !== null ? (
-                  <span className="mt-1 block text-ink-faint">
-                    Rejected: {leg.rejectedAlternative}
-                    {leg.rejectedDeltaCents !== null ? (
-                      <>
-                        {' '}
-                        (<Money cents={leg.rejectedDeltaCents} /> worse)
-                      </>
-                    ) : null}
-                  </span>
-                ) : null}
+                <RejectedNote leg={leg} />
               </span>
             </TD>
           </TR>
@@ -811,6 +902,33 @@ function PlanSummary({ detail }: { detail: CaseDetail }) {
           </Card>
         );
       }
+      // A closed set still solves: with nothing left to obtain the solver
+      // returns a route of zero legs, at zero cost, completing today. The
+      // engine is not wrong -- the question was empty -- but rendering it as a
+      // plan produced "$0 all-in, 0 days elapsed" over a headed, rowless table.
+      // The honest answer is that there is no journey to show.
+      if (recommended.legs.length === 0) {
+        return (
+          <Card ariaLabel="Plan">
+            <CardHeader>
+              <CardTitle>The plan</CardTitle>
+              <Badge variant="positive">Nothing to route</Badge>
+            </CardHeader>
+            <CardBody>
+              <EmptyState
+                title="Every member of this set is already on the object"
+                body={
+                  <>
+                    There is no route to plan, because there is nothing left to obtain. What remains
+                    is a finishing and authentication decision, not a logistics one — so there is
+                    no cost, no itinerary and no uplift to quote here.
+                  </>
+                }
+              />
+            </CardBody>
+          </Card>
+        );
+      }
       return (
         <div className="flex flex-col gap-3">
           <PlanHeadline plan={recommended} />
@@ -823,8 +941,9 @@ function PlanSummary({ detail }: { detail: CaseDetail }) {
                 <CardTitle className="mt-1">{humanise(recommended.label)}</CardTitle>
               </div>
               <span className="font-mono text-[10px] tracking-[0.1em] text-ink-faint uppercase">
-                {planning.plans.length} plans · {planning.frontier.length} frontier points ·{' '}
-                {planning.contingencies.length} contingencies
+                {pluralise(planning.plans.length, 'plan')} ·{' '}
+                {pluralise(planning.frontier.length, 'frontier point')} ·{' '}
+                {pluralise(planning.contingencies.length, 'contingency', 'contingencies')}
               </span>
             </CardHeader>
             <CardBody className="px-0 pt-0">
@@ -1009,8 +1128,10 @@ function PlanSummary({ detail }: { detail: CaseDetail }) {
 
 /* --------------------------------------------------------------------- page */
 
-interface PageParams {
-  readonly params: Promise<{ readonly caseId: string }>;
+/** The `?sandbox=` value, whichever shape Next hands it over in. */
+function rawSandboxOf(query: Record<string, string | string[] | undefined>): string | undefined {
+  const raw = query.sandbox;
+  return Array.isArray(raw) ? raw[0] : raw;
 }
 
 /**
@@ -1035,8 +1156,16 @@ export function generateStaticParams(): Array<{ caseId: string }> {
   return world.cases.map((c) => ({ caseId: c.id as string }));
 }
 
-export async function generateMetadata({ params }: PageParams): Promise<Metadata> {
+export async function generateMetadata({
+  params,
+}: PageProps<'/cockpit/[caseId]'>): Promise<Metadata> {
   const { caseId } = await params;
+  // Reading searchParams below makes this route dynamic, which makes the
+  // notFound() here load-bearing again rather than belt-and-braces: with a
+  // loading.tsx in the segment the shell flushes a 200 before the body runs,
+  // so an unknown id would otherwise 200 with a permanently-loading page.
+  // The scenario is deliberately NOT decoded here -- a sandbox does not change
+  // what the object is called, and metadata should not fork per what-if.
   const detail = caseDetail(caseId as CaseId);
   if (detail === null) notFound();
   return {
@@ -1045,12 +1174,32 @@ export async function generateMetadata({ params }: PageParams): Promise<Metadata
   };
 }
 
-export default async function CaseDetailPage({ params }: PageParams) {
+export default async function CaseDetailPage({
+  params,
+  searchParams,
+}: PageProps<'/cockpit/[caseId]'>) {
   const { caseId } = await params;
-  const detail = caseDetail(caseId as CaseId);
+  const query = await searchParams;
+
+  // The planner has always honoured `?sandbox=`; this page did not, so the same
+  // link showed two different sets of numbers on two surfaces with nothing to
+  // explain the gap -- and this page's own stale-ops notice could never fire,
+  // because there were never any ops to go stale. Decoding never throws: a
+  // mangled link yields the empty scenario and the real world, not a dead route.
+  const rawSandbox = rawSandboxOf(query);
+  const scenario = decodeScenario(rawSandbox);
+  const detail = caseDetail(caseId as CaseId, scenario);
   if (detail === null) notFound();
 
   const { kase, item, property, set, completability, harm, valuation } = detail;
+  const descriptions = describeScenario(scenario);
+  // Only propagate a param that actually decoded to something. A mangled link
+  // is dropped here rather than forwarded to the planner to be dropped there.
+  const sandboxQuery =
+    descriptions.length > 0 && rawSandbox !== undefined
+      ? `?sandbox=${encodeURIComponent(rawSandbox)}`
+      : '';
+  const unreachable = completionIsOffTheTable(detail);
 
   const memberNames = new Map<string, string>(
     detail.members.map((m) => [m.id as string, m.name]),
@@ -1087,7 +1236,14 @@ export default async function CaseDetailPage({ params }: PageParams) {
           <Badge variant={VERDICT_TONE[completability.verdict]}>
             {humanise(completability.verdict)}
           </Badge>
-          <Badge variant={HARM_TONE[harm.verdict]}>{HARM_HEADLINE[harm.verdict]}</Badge>
+          {/* The harm verdict is suppressed here, and only here, when the set
+              cannot be finished. "Structurally infeasible · Proceed" is not two
+              findings, it is a contradiction: the gate was asked whether
+              completing this would do harm, a question that no longer arises.
+              Both verdicts are still rendered in full further down the page. */}
+          {unreachable ? null : (
+            <Badge variant={HARM_TONE[harm.verdict]}>{HARM_HEADLINE[harm.verdict]}</Badge>
+          )}
           <SimBadge />
         </div>
 
@@ -1100,6 +1256,19 @@ export default async function CaseDetailPage({ params }: PageParams) {
         <p className="mt-1 max-w-prose text-sm leading-6 text-ink-muted">
           Chasing <span className="font-medium text-ink">{set.name}</span> — {set.blurb}
         </p>
+        {unreachable ? (
+          <p className="mt-3 max-w-prose border-l-2 border-rule-strong pl-3 text-sm leading-6 text-ink">
+            <span className="font-medium">This set cannot be finished.</span> That is the headline,
+            so the do-no-harm gate is not shown beside it as a competing verdict — it was asked
+            whether completing this object would damage it, and that question no longer arises. Its
+            reading (
+            <span className="font-medium">{HARM_HEADLINE[harm.verdict]}</span>
+            {harm.reasons.length > 0
+              ? `, on ${pluralise(harm.reasons.length, 'reason')}`
+              : ', on no reasons'}
+            ) is below, as supporting detail on what completion would have cost.
+          </p>
+        ) : null}
 
         <div className="mt-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
           <StatTile
@@ -1170,6 +1339,26 @@ export default async function CaseDetailPage({ params }: PageParams) {
               </li>
             ))}
           </ul>
+        </div>
+      ) : null}
+
+      {descriptions.length > 0 ? (
+        <div
+          role="note"
+          aria-label="Sandbox scenario"
+          className="mt-6 flex flex-wrap items-center gap-2 rounded-sm border border-accent/40 bg-accent-soft px-4 py-2.5"
+        >
+          <Badge variant="info">Sandbox</Badge>
+          <span className="text-sm text-ink">
+            You are looking at a what-if, not the file: {descriptions.join('; ')}. Every valuation,
+            cost and verdict below is solved against that scenario.
+          </span>
+          <Link
+            href={`/cockpit/${kase.id}`}
+            className="font-mono text-[11px] tracking-[0.1em] text-accent-ink uppercase underline decoration-accent/40 underline-offset-2"
+          >
+            Back to the file
+          </Link>
         </div>
       ) : null}
 
@@ -1296,9 +1485,19 @@ export default async function CaseDetailPage({ params }: PageParams) {
                             </span>
                           </TD>
                           <TD numeric>
-                            <span className="font-medium text-negative">
-                              <Money cents={reason.impactCents} />
-                            </span>
+                            {/* A zero here is deliberate, not a missing number:
+                                the deduction is already taken inside the
+                                valuation, and the reason's own detail says so.
+                                Printing "$0.00" in alarm red read as a bug. */}
+                            {reason.impactCents === 0 ? (
+                              <span className="text-xs leading-5 text-ink-muted">
+                                already in the valuation
+                              </span>
+                            ) : (
+                              <span className="font-medium text-negative">
+                                <Money cents={reason.impactCents} />
+                              </span>
+                            )}
                           </TD>
                         </TR>
                       ))}
@@ -1342,7 +1541,7 @@ export default async function CaseDetailPage({ params }: PageParams) {
       <Section id="plan" eyebrow="The route" title="Plan">
         <PlanSummary detail={detail} />
         <p className="mt-4">
-          <Link href={`/planner/${kase.id}`} className={buttonClasses('secondary')}>
+          <Link href={`/planner/${kase.id}${sandboxQuery}`} className={buttonClasses('secondary')}>
             Open the full planner
           </Link>
         </p>
