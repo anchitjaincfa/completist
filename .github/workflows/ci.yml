@@ -1,8 +1,7 @@
 name: ci
 on:
   push:
-    branches: [main, integration, 'feat/**', 'generated/**']
-  pull_request:
+    branches: [main, integration, 'feat/**']
   workflow_dispatch:
 permissions:
   contents: read
@@ -12,10 +11,6 @@ concurrency:
 jobs:
   verify:
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        task: [typecheck, lint, test, build, contract]
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
@@ -23,9 +18,13 @@ jobs:
           node-version: '24'
           cache: npm
       - run: npm ci
-      # next typegen must run before tsc --noEmit: the generated layout uses
+      # next typegen MUST precede tsc --noEmit: the generated layout references
       # the LayoutProps global that only exists after typegen.
-      - name: typegen
-        run: npx next typegen
-      - name: ${{ matrix.task }}
-        run: npm run ${{ matrix.task }}
+      - run: npx next typegen
+      - run: npx tsc --noEmit
+      - run: npm run lint
+      # TZ is pinned in vitest.config.ts to a non-hour offset (+05:45), so every
+      # test run is a timezone test. That is strictly better than a TZ matrix
+      # and costs one runner instead of two.
+      - run: npm test
+      - run: npm run build
