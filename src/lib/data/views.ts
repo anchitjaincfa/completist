@@ -15,7 +15,7 @@ import { WORLD_NOW, addDays } from '../core/time';
 import type { CaseId, ItemId, ListingId, SignerId } from '../core/ids';
 import { sorted, byNumber, byString, chain, desc } from '../core/order';
 import type {
-  AuthTier, Case, Comp, Item, Property, RecognizedSet, Signer, SignatureCell,
+  AuthTier, Case, Comp, Item, Listing, Property, RecognizedSet, Signer, SignatureCell,
 } from '../domain/types';
 import type {
   BuyBoxScore, CompletabilityReport, HarmAssessment, PlanningResult, Valuation,
@@ -372,48 +372,121 @@ export function closingWindows(): readonly ClosingWindow[] {
  * partially-signed item as a single-signature item, so a "signed poster" at
  * $90 can be a 4-of-5 candidate worth well over a thousand completed.
  */
+/**
+ * Value a LISTING as a real object, not as a bag of signer values.
+ *
+ * The first version summed each set member's standalone value plus the closure
+ * premium and stopped there -- no object base, no format, no condition, no
+ * auth tier, no diminishing returns, no ceiling. That made completed value a
+ * function of the SET ALONE, so a one-sheet poster and a shooting script of the
+ * same property scored identically, and a $95 trading card scored the same as a
+ * poster. It also used a flat $320-per-signature completion cost with no
+ * relation to what the planner actually charges.
+ *
+ * Both numbers now come from the same engine every other surface uses.
+ */
+function listingAsItem(listing: Listing, set: RecognizedSet, roster: readonly Signer[]): Item {
+  const claimed = new Set(listing.claimedSigners.map((c) => c as string));
+  const cells: SignatureCell[] = roster.map((sg) => ({
+    signerId: sg.id,
+    presence: claimed.has(sg.id as string) ? 'PRESENT_GOOD' : 'ABSENT',
+    quality: claimed.has(sg.id as string) ? 7 : null,
+    // A closet item's existing signatures are unauthenticated until triage.
+    // Assuming otherwise would flatter every listing on the board.
+    authTier: claimed.has(sg.id as string) ? 'UNAUTHENTICATED' : null,
+    loaRef: null,
+    note: claimed.has(sg.id as string) ? 'Claimed by the seller; untriaged.' : '',
+  }));
+  const base = LISTING_FORMAT_BASE[listing.format];
+  return {
+    id: ('itm_listing_' + (listing.id as string).slice(4)) as Item['id'],
+    propertyId: listing.propertyId,
+    title: listing.title,
+    format: listing.format,
+    objectCondition: listing.objectCondition,
+    objectBaseCents: base,
+    marketCeilingCents: base * 12,
+    placement: 'BALANCED',
+    personalised: false,
+    cells,
+    acquiredForCents: listing.askCents,
+  };
+}
+
+/** Unsigned object base by format. Deliberately coarse, but format-aware --
+ *  which is the whole point: the object is most of the value. */
+const LISTING_FORMAT_BASE: Readonly<Record<Item['format'], Cents>> = {
+  ONE_SHEET_POSTER: 24_000, MINI_POSTER: 8_000, PHOTO_8X10: 2_500,
+  SCRIPT: 15_000, HELMET: 40_000, BALL: 12_000, JERSEY: 30_000,
+  VINYL_SLEEVE: 6_000, TRADING_CARD: 3_000, CEL: 22_000,
+};
+
 export function buyBoxFor(listingId: ListingId): BuyBoxScore | null {
   const listing = world.listings.find((l) => l.id === listingId);
   if (!listing) return null;
   const property = propertyById(listing.propertyId);
   if (!property) return null;
-  const sets = world.sets.filter((s) => s.propertyId === property.id);
+
+  // The set the market actually quotes is the tightest recognised one, not
+  // whichever set name sorts first alphabetically -- picking by name scored
+  // every Ashfall listing against the seven-member Director's Cut rather than
+  // the Hero Five the world itself calls the quoted set.
+  const sets = sorted(
+    world.sets.filter((x) => x.propertyId === property.id),
+    chain(
+      byNumber<RecognizedSet>((x) => x.members.length),
+      byString<RecognizedSet>((x) => x.id as string),
+    ),
+  );
   const set = sets[0];
   if (!set) return null;
 
   const signers = rosterOf(property.id);
-  const claimed = new Set(listing.claimedSigners.map((s) => s as string));
+  const comps = compsForProperty(property.id);
+  const claimed = new Set(listing.claimedSigners.map((c) => c as string));
   const missing = set.members.filter((m) => !claimed.has(m as string));
 
-  const standalone = standaloneValueMap(signers);
-  let completed = 0;
-  for (const m of set.members) completed += standalone.get(m as string) ?? 0;
-  completed += set.closurePremiumCents;
+  const asListed = listingAsItem(listing, set, signers);
+  const asIsValue = valueItem({ item: asListed, set, signers, comps }).valueCents;
+  const completed = valueItem({
+    item: completedTwin(asListed, set), set, signers, comps,
+  }).valueCents;
 
-  // Rough completion cost: fee band per missing signature plus logistics.
-  const completionCost = missing.length * 32_000;
-  const mispricing = completed - listing.askCents - completionCost;
+  const impossible = missing.some((m) => {
+    const sg = signerById(m);
+    return sg ? sg.status === 'DECEASED' || sg.status === 'RETIRED' : false;
+  });
+
+  // Completion cost from the signers' own fee bands plus per-leg logistics,
+  // rather than a flat per-signature constant unrelated to the planner.
+  const completionCost = missing.reduce((sum, m) => {
+    const sg = signerById(m);
+    return sum + (sg ? sg.typicalFeeCents + LEG_OVERHEAD_CENTS : LEG_OVERHEAD_CENTS);
+  }, 0);
+
+  const mispricing = impossible
+    ? asIsValue - listing.askCents
+    : completed - listing.askCents - completionCost;
 
   const reasons: string[] = [];
   if (missing.length === 0) reasons.push('Set already complete as listed');
-  if (missing.length === 1) reasons.push('One signature short of a recognised set');
+  else if (missing.length === 1) reasons.push('One signature short of a recognised set');
+  else reasons.push(`${missing.length} short of ${set.name}`);
   if (listing.competingWatchers > 12) reasons.push('Heavy watcher interest');
   if (listing.objectCondition === 'POOR' || listing.objectCondition === 'GOOD') {
     reasons.push('Object condition caps the ceiling');
   }
   for (const m of missing) {
-    const s = signerById(m);
-    if (s && (s.status === 'DECEASED' || s.status === 'RETIRED')) {
-      reasons.push(`${s.name}'s window is closed — completion impossible`);
+    const sg = signerById(m);
+    if (sg && (sg.status === 'DECEASED' || sg.status === 'RETIRED')) {
+      reasons.push(`${sg.name}'s window is closed — this set can never be finished`);
     }
   }
+  if (impossible) {
+    reasons.push('Priced against as-is value only; completion is not available');
+  }
 
-  const impossible = missing.some((m) => {
-    const s = signerById(m);
-    return s ? s.status === 'DECEASED' || s.status === 'RETIRED' : false;
-  });
-
-  const verdict = impossible || mispricing <= 0
+  const verdict = mispricing <= 0
     ? 'PASS'
     : mispricing > listing.askCents
       ? 'BUY_AT_ASK'
@@ -425,7 +498,10 @@ export function buyBoxFor(listingId: ListingId): BuyBoxScore | null {
     verdict,
     maxBidCents: verdict === 'PASS' ? null : listing.askCents + Math.max(0, Math.trunc(mispricing / 2)),
     askCents: listing.askCents,
-    projectedCompletedCents: completed,
+    projectedCompletedCents: impossible ? asIsValue : completed,
+    // Null when completion is impossible -- a row labelled "Impossible" must
+    // not also display a completion cost, which the earlier version did while
+    // still folding that cost into a positive mispricing number.
     completionCostCents: impossible ? null : completionCost,
     mispricingCents: mispricing,
     competitionRisk: listing.competingWatchers > 12 ? 'HIGH'
@@ -433,6 +509,9 @@ export function buyBoxFor(listingId: ListingId): BuyBoxScore | null {
     reasonCodes: reasons.length > 0 ? reasons : ['No disqualifying signals'],
   };
 }
+
+/** Admission, transfer and handling attributable to one extra signing leg. */
+const LEG_OVERHEAD_CENTS: Cents = 9_500;
 
 export function allBuyBox(): readonly BuyBoxScore[] {
   const rows = world.listings
