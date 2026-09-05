@@ -241,12 +241,10 @@ export function solve(input: SolveInput, objective: Objective): SolveOutcome {
         const transfer = quoteTransfer(
           s.city, opp.city, s.holder, holder, input.insuredValueCents,
         );
-        const arriveBy = s.endSlot + (s.lastIdx === -1 ? 0 : 0) + transfer.slots;
         // THE feasibility predicate.
         const earliest = s.endSlot + (s.lastIdx === -1 ? 0 : opps[s.lastIdx].processingSlots)
           + transitSlots(s.city, opp.city);
         if (opp.startSlot < earliest) continue;
-        void arriveBy;
 
         const runnerCost = holder === HOME ? 0
           : (input.runners.find((r) => r.id === holder)?.dayRateCents ?? 0);
@@ -323,7 +321,15 @@ export function solve(input: SolveInput, objective: Objective): SolveOutcome {
     for (const st of nextStates) {
       if (st.mask === FULL) completions.push(st);
     }
-    frontier = frontier.concat(nextStates);
+    // Rebuild from the dominance map rather than concatenating. Concatenation
+    // retains states that have since been dominated, so the frontier grows
+    // without bound and the same dominated path is re-expanded at every later
+    // opportunity. Only states whose last taken opportunity precedes j can
+    // legally transition into j, which is also what keeps the graph acyclic.
+    frontier = [];
+    for (const st of best.values()) {
+      if (st.lastIdx <= j && st.mask !== FULL) frontier.push(st);
+    }
   }
 
   // Terminal: full mask, object HOME, and finishing done before the deadline.
