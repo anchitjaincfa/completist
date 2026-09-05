@@ -1,26 +1,156 @@
 @import "tailwindcss";
 
-:root {
-  --background: #ffffff;
-  --foreground: #171717;
-}
+/*
+ * COMPLETIST — ink on parchment, oxblood accent.
+ *
+ * Tailwind 4, CSS-first. There is deliberately NO tailwind.config.js/ts in this
+ * repo: a v3-shaped config file in a v4 project is silently ignored, the build
+ * goes green, and every page renders unstyled.
+ *
+ * The raw palette lives on :root as plain custom properties and is redefined —
+ * VALUES ONLY — inside the dark media query. `@theme inline` then maps those
+ * onto Tailwind's token namespaces, so a utility resolves through the same
+ * variable the media query rewrites. Components reference tokens; SVG and other
+ * raw attributes reference the underlying `--ink` / `--accent` variables
+ * directly. No component ever carries a hex value.
+ */
 
-@theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
+:root {
+  color-scheme: light;
+
+  /* surfaces */
+  --paper: #f4f1e8;
+  --paper-raised: #fbf9f3;
+  --paper-sunken: #e9e4d6;
+
+  /* type */
+  --ink: #17140f;
+  --ink-muted: #56503f;
+  --ink-faint: #7c7462;
+
+  /* rules */
+  --rule: #d9d2c0;
+  --rule-strong: #bdb49c;
+
+  /* accent — oxblood */
+  --accent: #7b1523;
+  --accent-hover: #5e0f1a;
+  --accent-soft: #f1e2e0;
+  --accent-ink: #7b1523;
+  --on-accent: #fbf9f3;
+
+  /* verdict semantics */
+  --positive: #1d5232;
+  --positive-soft: #dfeade;
+  --caution: #7a5205;
+  --caution-soft: #f4e8cf;
+  --negative: #8d1a14;
+  --negative-soft: #f6e0dc;
+  --info: #14515c;
+  --info-soft: #dbe9ea;
+
+  --focus: #7b1523;
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
+    color-scheme: dark;
+
+    --paper: #0e0d0b;
+    --paper-raised: #191713;
+    --paper-sunken: #060605;
+
+    --ink: #f2ecdf;
+    --ink-muted: #aba290;
+    --ink-faint: #8b8271;
+
+    --rule: #302b23;
+    --rule-strong: #4a4335;
+
+    --accent: #d2626c;
+    --accent-hover: #e58e96;
+    --accent-soft: #2e1a1c;
+    --accent-ink: #e59aa2;
+    --on-accent: #17110f;
+
+    --positive: #74c398;
+    --positive-soft: #16281f;
+    --caution: #dcae5a;
+    --caution-soft: #2b2214;
+    --negative: #ef8a80;
+    --negative-soft: #2e1815;
+    --info: #6cc0cb;
+    --info-soft: #12262a;
+
+    --focus: #e58e96;
   }
 }
 
+@theme inline {
+  --color-paper: var(--paper);
+  --color-paper-raised: var(--paper-raised);
+  --color-paper-sunken: var(--paper-sunken);
+
+  --color-ink: var(--ink);
+  --color-ink-muted: var(--ink-muted);
+  --color-ink-faint: var(--ink-faint);
+
+  --color-rule: var(--rule);
+  --color-rule-strong: var(--rule-strong);
+
+  --color-accent: var(--accent);
+  --color-accent-hover: var(--accent-hover);
+  --color-accent-soft: var(--accent-soft);
+  --color-accent-ink: var(--accent-ink);
+  --color-on-accent: var(--on-accent);
+
+  --color-positive: var(--positive);
+  --color-positive-soft: var(--positive-soft);
+  --color-caution: var(--caution);
+  --color-caution-soft: var(--caution-soft);
+  --color-negative: var(--negative);
+  --color-negative-soft: var(--negative-soft);
+  --color-info: var(--info);
+  --color-info-soft: var(--info-soft);
+
+  --color-focus: var(--focus);
+
+  --font-display: var(--font-completist-serif), ui-serif, Georgia, "Times New Roman", serif;
+  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+
+  /* Catalogue geometry: near-square. Nothing here is a pill. */
+  --radius-xs: 2px;
+  --radius-sm: 3px;
+  --radius-md: 5px;
+}
+
 body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  background-color: var(--paper);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* The body itself must never scroll sideways; wide content scrolls in its own
+   overflow-x container (see the Table primitive). */
+html,
+body {
+  overflow-x: hidden;
+}
+
+:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+::selection {
+  background-color: var(--accent);
+  color: var(--on-accent);
+}
+
+/* Numerals in a dense ledger must not shift width between rows. */
+.tnum {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum" 1;
 }
