@@ -83,6 +83,13 @@ export interface SolvedLeg {
 
 export interface SolvedRoute {
   readonly legs: readonly SolvedLeg[];
+  /** Cost of bringing the object home after the last signing leg.
+   *  Included in costCents. Exposed separately because it is a real leg of the
+   *  journey: without it the itinerary's leg totals cannot reconcile with the
+   *  headline, and the difference silently looked like an arithmetic error. */
+  readonly returnCents: Cents;
+  readonly returnFromCity: string;
+  readonly returnSlots: number;
   readonly costCents: Cents;
   readonly expectedLossCents: Cents;
   readonly completionDay: EpochDay;
@@ -149,12 +156,17 @@ function drBps(rank: number): number {
 
 const MAX_TAKE_SUBSET_BITS = 6;
 
+/** Absolute floor for the cost prune, so a small budget cannot starve the
+ *  search of the partial routes the caller needs to diagnose infeasibility. */
+const PRUNE_FLOOR_CENTS = 2_000_00;
+
 export function solve(input: SolveInput, objective: Objective): SolveOutcome {
   const targets = sorted(input.targets.slice(), byString((s) => s as string));
   const n = targets.length;
   if (n === 0) {
     return { kind: 'SOLVED', route: {
-      legs: [], costCents: 0, expectedLossCents: 0,
+      legs: [], returnCents: 0, returnFromCity: input.homeCity, returnSlots: 0,
+      costCents: 0, expectedLossCents: 0,
       completionDay: input.asOf, floorTier: 'WITNESSED', obtained: [],
     } };
   }
@@ -205,7 +217,10 @@ export function solve(input: SolveInput, objective: Objective): SolveOutcome {
     });
   });
 
-  const deadlineSlot = slotOf(input.deadlineDay, AM);
+  // End of the deadline DAY, not its morning. Under a half-open slot model,
+  // slotOf(day, AM) rejected an item that finishes on the deadline day in the
+  // afternoon -- an off-by-one against the product's own promise.
+  const deadlineSlot = slotOf(input.deadlineDay, AM) + 2;
   const finishSlots = input.finishTurnaroundDays * 2;
 
   const start: State = {
@@ -306,7 +321,13 @@ export function solve(input: SolveInput, objective: Objective): SolveOutcome {
 
           const legLoss = expectedLossCents(input.insuredValueCents, transfer.hazardPpm);
           const cost = s.cost + transfer.cents + opp.admissionCents + fee + runnerCost;
-          if (cost > input.budgetCents * 3) continue; // generous prune, keeps state finite
+          // Generous prune to keep the state space finite. It MUST have an
+          // absolute floor: with a small budget, 3x it prunes every state
+          // including partials, leaving the caller no evidence at all -- which
+          // it then misreported as "these signers never appear", declaring
+          // named people permanently unreachable when the unmodified case
+          // collects them all.
+          if (cost > Math.max(input.budgetCents * 3, PRUNE_FLOOR_CENTS)) continue;
 
           const leg: SolvedLeg = {
             opportunityId: opp.id, holderId: holder, signerIds: taken, authTier: tier,
@@ -373,7 +394,10 @@ export function solve(input: SolveInput, objective: Objective): SolveOutcome {
       ...st, cost: total, holder: HOME, city: input.homeCity,
       loss: st.loss + expectedLossCents(input.insuredValueCents, ret.hazardPpm),
     };
-    const cand = { state: finalState, total, day: doneDay };
+    const cand = {
+      state: finalState, total, day: doneDay,
+      retCents: ret.cents, retFrom: st.city, retSlots: ret.slots,
+    };
     if (
       bestFull === null ||
       score(finalState) < score(bestFull.state) ||
@@ -391,6 +415,9 @@ export function solve(input: SolveInput, objective: Objective): SolveOutcome {
       kind: 'SOLVED',
       route: {
         legs: bestFull.state.legs,
+        returnCents: bestFull.retCents,
+        returnFromCity: bestFull.retFrom,
+        returnSlots: bestFull.retSlots,
         costCents: bestFull.total,
         expectedLossCents: bestFull.state.loss,
         completionDay: bestFull.day,
@@ -424,6 +451,9 @@ export function solve(input: SolveInput, objective: Objective): SolveOutcome {
     bestPartial: bestPartialState
       ? {
           legs: bestPartialState.legs,
+          returnCents: 0,
+          returnFromCity: bestPartialState.city,
+          returnSlots: 0,
           costCents: bestPartialState.cost,
           expectedLossCents: bestPartialState.loss,
           completionDay: dayOfSlot(bestPartialState.endSlot + finishSlots),
