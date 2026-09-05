@@ -533,6 +533,19 @@ export interface PortfolioStats {
   readonly failureCases: number;
   readonly capitalDeployedCents: Cents;
   readonly wipValueCents: Cents;
+  /**
+   * NET, and never "proceeds".
+   *
+   * Each closed case's `SETTLED` ledger amount is documented by the world
+   * generator as the RESULT: after the channel's commission and after the
+   * consignor split. It is therefore negative on a losing file, and this total
+   * -- summed across a book with four of them -- is negative too. Proceeds are
+   * gross and cannot be negative, so labelling this "realised proceeds, before
+   * the consignor split" on a surface is wrong twice in one caption.
+   *
+   * The one ABANDONED case carries no `SETTLED` entry at all and contributes
+   * exactly zero here rather than its written-off runner and admission costs.
+   */
   readonly realisedProfitCents: Cents;
   readonly medianCycleDays: number;
   readonly permanentlyIncomplete: number;
