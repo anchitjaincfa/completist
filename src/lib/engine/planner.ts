@@ -106,7 +106,8 @@ export function diagnoseStructural(req: PlanRequest): Blocker | null {
       reason: 'WINDOW_CLOSED',
       signers: closed,
       explanation:
-        `${names.join(' and ')} no longer sign. This set can never be completed — ` +
+        `${names.join(' and ')} no longer ${names.length === 1 ? 'signs' : 'sign'}. ` +
+        `This set can never be completed — ` +
         `which is precisely why complete examples command a scarcity premium.`,
     };
   }
@@ -197,6 +198,53 @@ function riskBreakdown(route: SolvedRoute, signers: readonly Signer[]): readonly
   return out;
 }
 
+/**
+ * Why THIS opportunity and not another.
+ *
+ * These two fields shipped hardcoded to null, so the UI's whole "rejected: X
+ * ($N worse)" branch was dead and the planner read as a sorted table -- which
+ * is precisely what the field was added to prevent. For each leg, find the
+ * cheapest OTHER opportunity that could have supplied the same signatures and
+ * report the delta.
+ */
+function rejectedFor(
+  leg: SolvedRoute['legs'][number], req: PlanRequest,
+): { rejectedAlternative: string | null; rejectedDeltaCents: Cents | null } {
+  const wanted = new Set(leg.signerIds.map((x) => x as string));
+  if (wanted.size === 0) return { rejectedAlternative: null, rejectedDeltaCents: null };
+
+  const chosenCost = leg.feeCents + leg.admissionCents;
+  let best: { label: string; cost: Cents } | null = null;
+
+  for (const opp of req.opportunities) {
+    if (opp.id === leg.opportunityId) continue;
+    let fee = 0;
+    let covered = 0;
+    for (const off of opp.offers) {
+      if (!wanted.has(off.signerId as string)) continue;
+      covered++;
+      fee += off.feeCents + off.formatSurchargeCents;
+    }
+    if (covered !== wanted.size) continue; // must supply the same signatures
+    const cost = fee + opp.admissionCents;
+    if (best === null || cost < best.cost ||
+        (cost === best.cost && `${opp.city}` < best.label)) {
+      best = { label: `${opp.city}`, cost };
+    }
+  }
+
+  if (best === null) {
+    return {
+      rejectedAlternative: 'No other window in the horizon supplies this set of signatures',
+      rejectedDeltaCents: null,
+    };
+  }
+  return {
+    rejectedAlternative: best.label,
+    rejectedDeltaCents: best.cost - chosenCost,
+  };
+}
+
 function toPlan(
   route: SolvedRoute, label: PlanLabel, req: PlanRequest, binding: string,
 ): Plan {
@@ -226,8 +274,7 @@ function toPlan(
       runnerCents: l.runnerCents,
       totalCents: l.feeCents + l.admissionCents + l.transferCents + l.runnerCents,
       rationale: `Collects ${l.signerIds.length} signature${l.signerIds.length === 1 ? '' : 's'} in ${l.city} at ${l.authTier.toLowerCase()} tier.`,
-      rejectedAlternative: null,
-      rejectedDeltaCents: null,
+      ...rejectedFor(l, req),
     })),
     // The journey home. Its cost was always inside the headline total; without
     // a leg to carry it the itinerary could not add up to its own total.
