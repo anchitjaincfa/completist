@@ -27,7 +27,7 @@
 import type { Cents } from '../core/money';
 import { cents } from '../core/money';
 import type { EpochDay, Slot } from '../core/time';
-import { dayOfSlot, slotOf, AM } from '../core/time';
+import { dayOfSlot, slotOf, AM, PM } from '../core/time';
 import { combineIndependent, expectedLossCents, PPM, type Ppm } from '../core/hazard';
 import type { SignerId, RunnerId, OpportunityId } from '../core/ids';
 import { HOME } from '../core/ids';
@@ -217,10 +217,13 @@ export function solve(input: SolveInput, objective: Objective): SolveOutcome {
     });
   });
 
-  // End of the deadline DAY, not its morning. Under a half-open slot model,
-  // slotOf(day, AM) rejected an item that finishes on the deadline day in the
-  // afternoon -- an off-by-one against the product's own promise.
-  const deadlineSlot = slotOf(input.deadlineDay, AM) + 2;
+  // The LAST slot of the deadline day, i.e. its afternoon.
+  //
+  // slotOf(day, AM) was one slot too early and rejected an item finishing on
+  // the deadline day in the afternoon. Adding 2 was then one slot too late and
+  // accepted one finishing the following morning -- the deadline day's PM slot
+  // is the last that counts.
+  const deadlineSlot = slotOf(input.deadlineDay, PM);
   const finishSlots = input.finishTurnaroundDays * 2;
 
   const start: State = {
