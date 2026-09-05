@@ -388,7 +388,7 @@ export default function CockpitPage() {
         <StatTile
           label="Closed badly"
           value={stats.failureCases}
-          delta={`${failureShare}% of the book`}
+          delta={`${failureShare}% of the ${rows.length} files on the desk`}
           deltaTone="negative"
           footnote={
             outcomeBreakdown.length > 0
