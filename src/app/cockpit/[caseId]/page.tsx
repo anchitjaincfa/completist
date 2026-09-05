@@ -1013,10 +1013,17 @@ interface PageParams {
   readonly params: Promise<{ readonly caseId: string }>;
 }
 
+/**
+ * The miss is raised HERE as well as in the page body, and deliberately.
+ * `generateMetadata` runs before the shell is flushed, so calling `notFound()`
+ * from it produces an actual 404 status; raising it only from the page body
+ * renders the right document under a 200, because by then the response has
+ * already begun streaming.
+ */
 export async function generateMetadata({ params }: PageParams): Promise<Metadata> {
   const { caseId } = await params;
   const detail = caseDetail(caseId as CaseId);
-  if (detail === null) return { title: 'Case not found' };
+  if (detail === null) notFound();
   return {
     title: detail.item.title,
     description: `${detail.property.title} (${detail.property.year}) — ${detail.set.name}. A simulated completion case.`,
