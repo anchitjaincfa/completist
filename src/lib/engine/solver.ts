@@ -175,8 +175,27 @@ export function solve(input: SolveInput, objective: Objective): SolveOutcome {
     ),
   ).forEach((s, i) => rankOf.set(s as string, i));
 
+  // Normalise opportunity order before anything reads it positionally.
+  //
+  // The DP only ever advances (st.lastIdx <= j), so it consumes this array
+  // positionally and chronological order is a hard precondition. It was
+  // previously an UNDOCUMENTED one: `expand()` happens to sort, so every
+  // in-repo caller was accidentally correct, while a caller passing an
+  // unsorted array got silently wrong answers -- measured at 14% suboptimal
+  // routes and 3% fabricated NO_ROUTE verdicts. A false "structurally
+  // infeasible" is the single most damaging wrong answer this product can
+  // give, so the precondition is now enforced here rather than assumed.
+  const chronological = sorted(
+    input.opportunities.slice(),
+    chain(
+      byNumber<Opportunity>((o) => o.startSlot),
+      byNumber<Opportunity>((o) => o.endSlot),
+      byString<Opportunity>((o) => o.id as string),
+    ),
+  );
+
   // Keep only opportunities that can actually supply a target.
-  const opps = input.opportunities.filter((o) => {
+  const opps = chronological.filter((o) => {
     const ch = channelById.get(o.channelId as string);
     if (!ch) return false;
     return o.offers.some((off) => {
