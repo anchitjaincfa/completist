@@ -23,6 +23,7 @@ import type { ReactNode } from 'react';
 import { PPM, combineIndependent } from '@/lib/core/hazard';
 import type { CaseId } from '@/lib/core/ids';
 import { dayOfSlot } from '@/lib/core/time';
+import { world } from '@/lib/world';
 import { NOW, caseDetail } from '@/lib/data/views';
 import type {
   Contingency,
@@ -135,6 +136,21 @@ function legDays(leg: PlanLeg): { start: number; end: number } {
 }
 
 /* -------------------------------------------------------------- metadata */
+
+/**
+ * Enumerate every case id at build time and refuse anything else.
+ *
+ * `notFound()` alone was not enough here: with a `loading.tsx` in the segment,
+ * Next streams the shell and flushes a 200 before the page body runs, so an
+ * unknown id rendered the correct not-found document under the WRONG status
+ * code. The case book is a fixed, known set, so enumerating it turns an
+ * unknown id into a real 404 -- and makes every one of these pages static.
+ */
+export const dynamicParams = false;
+
+export function generateStaticParams(): Array<{ caseId: string }> {
+  return world.cases.map((c) => ({ caseId: c.id as string }));
+}
 
 export async function generateMetadata({
   params,
