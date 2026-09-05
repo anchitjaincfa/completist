@@ -1,0 +1,426 @@
+/**
+ * VIEW MODELS -- the single composition point between the world and the engine.
+ *
+ * Every cockpit surface reads from here. No route builds a PlanRequest, calls
+ * valueItem, or re-derives a verdict on its own. The reason is specific: on a
+ * previous multi-agent build every module passed its own tests, every type
+ * compiled, and the system still did not work, because each real bug lived
+ * where two agents' code met and disagreed about a value. Centralising the
+ * composition removes that seam by construction rather than by process.
+ */
+
+import type { Cents } from '../core/money';
+import type { EpochDay } from '../core/time';
+import { WORLD_NOW, addDays } from '../core/time';
+import type { CaseId, ItemId, ListingId, SignerId } from '../core/ids';
+import { sorted, byNumber, byString, chain, desc } from '../core/order';
+import type {
+  Case, Comp, Item, Property, RecognizedSet, Signer, SignatureCell,
+} from '../domain/types';
+import type {
+  BuyBoxScore, CompletabilityReport, HarmAssessment, PlanningResult, Valuation,
+} from '../domain/results';
+import {
+  world, caseById, itemById, propertyById, setById, signerById,
+  compsForProperty, membersOf, rosterOf,
+} from '../world';
+import { valueItem, marginalValueOfAdding, standaloneValueMap } from '../engine/valuation';
+import { assessHarm } from '../engine/harm';
+import { planCase, type PlanRequest } from '../engine/planner';
+import { expand } from '../engine/expand';
+import { applyCaseParams, applyWorldOps, type Scenario, EMPTY_SCENARIO } from '../engine/overlay';
+
+export const NOW: EpochDay = WORLD_NOW;
+const HOME_CITY = 'Rensselaer Falls';
+const FINISH_TURNAROUND_DAYS = 21;
+const PLANNING_HORIZON_DAYS = 420;
+
+/* --------------------------------------------------------- completability */
+
+/**
+ * Which members are still gettable, and when the next window shuts.
+ *
+ * "Permanently incomplete" and "permanently impaired" are DIFFERENT verdicts
+ * and both are common, honest answers for an item that has been in a closet
+ * for twenty years -- so neither is an error path.
+ */
+export function completabilityOf(item: Item, set: RecognizedSet): CompletabilityReport {
+  const cellBySigner = new Map<string, SignatureCell>(item.cells.map((c) => [c.signerId, c]));
+  const present: SignerId[] = [];
+  const missing: SignerId[] = [];
+  const tainted: SignerId[] = [];
+  const closed: SignerId[] = [];
+
+  for (const memberId of set.members) {
+    const cell = cellBySigner.get(memberId);
+    if (cell?.presence === 'PRESENT_GOOD') { present.push(memberId); continue; }
+    if (cell?.presence === 'PRESENT_TAINTED') { tainted.push(memberId); continue; }
+    missing.push(memberId);
+    const s = signerById(memberId);
+    if (s && (s.status === 'DECEASED' || s.status === 'RETIRED')) closed.push(memberId);
+  }
+
+  // The Closing Windows clock: the soonest a still-missing signature becomes
+  // permanently unobtainable.
+  let nextDays: number | null = null;
+  let nextSigner: SignerId | null = null;
+  for (const m of missing) {
+    const s = signerById(m);
+    if (!s || s.status === 'DECEASED' || s.status === 'RETIRED') continue;
+    if (s.windowClosedOn === null) continue;
+    const d = s.windowClosedOn - NOW;
+    if (d < 0) continue;
+    if (nextDays === null || d < nextDays) { nextDays = d; nextSigner = m; }
+  }
+
+  const verdict = tainted.length > 0
+    ? 'PERMANENTLY_IMPAIRED'
+    : closed.length > 0
+      ? 'PERMANENTLY_INCOMPLETE'
+      : missing.length === 0
+        ? 'FULLY_COMPLETABLE'
+        : 'FULLY_COMPLETABLE';
+
+  const explanation =
+    tainted.length > 0
+      ? `A signature on this item is not genuine. It occupies a position on a finite surface and cannot be removed, so this set can never be presented as clean — however many more signatures are added.`
+      : closed.length > 0
+        ? `${closed.map((c) => signerById(c)?.name ?? 'A member').join(' and ')} no longer signs. This set cannot be completed at any price, which is exactly why complete examples carry a premium.`
+        : missing.length === 0
+          ? `Every member of this set is present and clean.`
+          : `${missing.length} of ${set.members.length} still to obtain, all with reachable windows.`;
+
+  return {
+    simulated: true, verdict, setId: set.id,
+    present: sorted(present, byString((s) => s as string)),
+    missing: sorted(missing, byString((s) => s as string)),
+    tainted: sorted(tainted, byString((s) => s as string)),
+    permanentlyClosed: sorted(closed, byString((s) => s as string)),
+    nextWindowClosesInDays: nextDays,
+    nextWindowSignerId: nextSigner,
+    explanation,
+  };
+}
+
+/* ------------------------------------------------------------ case detail */
+
+export interface CaseDetail {
+  readonly kase: Case;
+  readonly item: Item;
+  readonly property: Property;
+  readonly set: RecognizedSet;
+  readonly members: readonly Signer[];
+  readonly comps: readonly Comp[];
+  readonly valuation: Valuation;
+  readonly completability: CompletabilityReport;
+  readonly harm: HarmAssessment;
+  readonly planning: PlanningResult;
+  readonly deadlineDay: EpochDay;
+  readonly budgetCents: Cents;
+  readonly staleOps: readonly string[];
+  /** Uplift from the single next signature -- the headline number. */
+  readonly marginalNextCents: Cents | null;
+}
+
+/** Days between the earliest and latest signature already on the object.
+ *  Read from the ledger, because a SignatureCell deliberately carries no date. */
+function signatureSpreadDays(kase: Case): number {
+  const days = kase.events
+    .filter((e) => e.kind === 'SIGNATURE_OBTAINED' || e.kind === 'INTAKE')
+    .map((e) => e.day);
+  if (days.length < 2) return 0;
+  return Math.max(...days) - Math.min(...days);
+}
+
+export function buildPlanRequest(
+  item: Item, set: RecognizedSet, completability: CompletabilityReport,
+  valuation: Valuation, deadlineDay: EpochDay, budgetCents: Cents,
+  scenario: Scenario, asOf: EpochDay = NOW,
+): { request: PlanRequest; staleOps: readonly string[] } {
+  const overlay = applyWorldOps(world, scenario.world, asOf);
+  const opportunities = expand({
+    windows: overlay.windows, channels: world.channels,
+    asOf, horizonDays: PLANNING_HORIZON_DAYS,
+  });
+
+  // The completed value the plan is chasing: today's value plus every missing
+  // signature obtained at witnessed tier.
+  let completed = valuation.valueCents;
+  for (const m of completability.missing) {
+    completed += marginalValueOfAdding(item, set, m, 'WITNESSED', overlay.signers);
+  }
+
+  return {
+    request: {
+      targets: completability.missing,
+      signers: overlay.signers,
+      opportunities,
+      channels: world.channels,
+      runners: world.runners,
+      homeCity: HOME_CITY,
+      format: item.format,
+      asOf,
+      deadlineDay,
+      budgetCents,
+      insuredValueCents: valuation.valueCents,
+      finishTurnaroundDays: FINISH_TURNAROUND_DAYS,
+      standaloneValue: standaloneValueMap(overlay.signers),
+      completedValueCents: completed,
+      currentValueCents: valuation.valueCents,
+    },
+    staleOps: overlay.staleOps,
+  };
+}
+
+export function caseDetail(id: CaseId, scenario: Scenario = EMPTY_SCENARIO): CaseDetail | null {
+  const kase = caseById(id);
+  if (!kase) return null;
+  const item = itemById(kase.itemId);
+  const set = setById(kase.setId);
+  if (!item || !set) return null;
+  const property = propertyById(item.propertyId);
+  if (!property) return null;
+
+  const signers = rosterOf(property.id);
+  const comps = compsForProperty(property.id);
+  const valuation = valueItem({ item, set, signers, comps });
+  const completability = completabilityOf(item, set);
+
+  const params = applyCaseParams(
+    { deadlineDay: kase.deadlineDay, budgetCents: kase.budgetCents },
+    scenario.params,
+  );
+
+  const { request, staleOps } = buildPlanRequest(
+    item, set, completability, valuation, params.deadlineDay, params.budgetCents, scenario,
+  );
+  const planning = planCase(request);
+
+  const nextTarget = completability.missing[0] ?? null;
+  const marginalNextCents = nextTarget
+    ? marginalValueOfAdding(item, set, nextTarget, 'WITNESSED', signers)
+    : null;
+
+  const marginalCost = planning.kind === 'FEASIBLE' && planning.plans.length > 0
+    ? Math.round(planning.plans[0].costCents / Math.max(1, completability.missing.length))
+    : null;
+
+  const harm = assessHarm({
+    item, set, signers, valuation,
+    marginalValueCents: marginalNextCents,
+    marginalCostCents: marginalCost,
+    signatureSpreadDays: signatureSpreadDays(kase),
+  });
+
+  return {
+    kase, item, property, set,
+    members: membersOf(set.id),
+    comps, valuation, completability, harm, planning,
+    deadlineDay: params.deadlineDay,
+    budgetCents: params.budgetCents,
+    staleOps,
+    marginalNextCents,
+  };
+}
+
+/* --------------------------------------------------------------- summaries */
+
+export interface CaseSummary {
+  readonly kase: Case;
+  readonly item: Item;
+  readonly property: Property;
+  readonly set: RecognizedSet;
+  readonly valuation: Valuation;
+  readonly completability: CompletabilityReport;
+  readonly obtainedCount: number;
+  readonly memberCount: number;
+  readonly daysToDeadline: number;
+}
+
+/** Board rows. Deliberately does NOT run the planner -- solving 22 cases on
+ *  every board render would dominate the request for information the board
+ *  does not show. */
+export function caseSummaries(): readonly CaseSummary[] {
+  const rows: CaseSummary[] = [];
+  for (const kase of world.cases) {
+    const item = itemById(kase.itemId);
+    const set = setById(kase.setId);
+    if (!item || !set) continue;
+    const property = propertyById(item.propertyId);
+    if (!property) continue;
+    const signers = rosterOf(property.id);
+    const valuation = valueItem({ item, set, signers, comps: compsForProperty(property.id) });
+    const completability = completabilityOf(item, set);
+    rows.push({
+      kase, item, property, set, valuation, completability,
+      obtainedCount: completability.present.length,
+      memberCount: set.members.length,
+      daysToDeadline: kase.deadlineDay - NOW,
+    });
+  }
+  return sorted(rows, chain(
+    byNumber<CaseSummary>((r) => r.daysToDeadline),
+    byString<CaseSummary>((r) => r.kase.id as string),
+  ));
+}
+
+/* --------------------------------------------------------- closing windows */
+
+export interface ClosingWindow {
+  readonly signer: Signer;
+  readonly daysRemaining: number;
+  readonly affectedItems: number;
+  readonly valueAtRiskCents: Cents;
+}
+
+/**
+ * The Closing Windows watchlist -- the product's thesis made operational.
+ * A partially-signed item is a decaying option and these are its expiries.
+ */
+export function closingWindows(): readonly ClosingWindow[] {
+  const out: ClosingWindow[] = [];
+  for (const signer of world.signers) {
+    if (signer.status === 'DECEASED' || signer.status === 'RETIRED') continue;
+    if (signer.status !== 'HEALTH_LIMITED' && signer.windowClosedOn === null) continue;
+    const days = signer.windowClosedOn !== null ? signer.windowClosedOn - NOW : 365;
+    if (days < 0) continue;
+    let affected = 0;
+    let atRisk = 0;
+    for (const item of world.items) {
+      const cell = item.cells.find((c) => c.signerId === signer.id);
+      if (!cell || cell.presence !== 'ABSENT') continue;
+      affected++;
+      atRisk += signer.standaloneValueCents;
+    }
+    if (affected === 0) continue;
+    out.push({ signer, daysRemaining: days, affectedItems: affected, valueAtRiskCents: atRisk });
+  }
+  return sorted(out, chain(
+    byNumber<ClosingWindow>((w) => w.daysRemaining),
+    byString<ClosingWindow>((w) => w.signer.id as string),
+  ));
+}
+
+/* ------------------------------------------------------------- sourcing */
+
+/**
+ * Buy box. The arbitrage this business actually runs on: sellers price a
+ * partially-signed item as a single-signature item, so a "signed poster" at
+ * $90 can be a 4-of-5 candidate worth well over a thousand completed.
+ */
+export function buyBoxFor(listingId: ListingId): BuyBoxScore | null {
+  const listing = world.listings.find((l) => l.id === listingId);
+  if (!listing) return null;
+  const property = propertyById(listing.propertyId);
+  if (!property) return null;
+  const sets = world.sets.filter((s) => s.propertyId === property.id);
+  const set = sets[0];
+  if (!set) return null;
+
+  const signers = rosterOf(property.id);
+  const claimed = new Set(listing.claimedSigners.map((s) => s as string));
+  const missing = set.members.filter((m) => !claimed.has(m as string));
+
+  const standalone = standaloneValueMap(signers);
+  let completed = 0;
+  for (const m of set.members) completed += standalone.get(m as string) ?? 0;
+  completed += set.closurePremiumCents;
+
+  // Rough completion cost: fee band per missing signature plus logistics.
+  const completionCost = missing.length * 32_000;
+  const mispricing = completed - listing.askCents - completionCost;
+
+  const reasons: string[] = [];
+  if (missing.length === 0) reasons.push('Set already complete as listed');
+  if (missing.length === 1) reasons.push('One signature short of a recognised set');
+  if (listing.competingWatchers > 12) reasons.push('Heavy watcher interest');
+  if (listing.objectCondition === 'POOR' || listing.objectCondition === 'GOOD') {
+    reasons.push('Object condition caps the ceiling');
+  }
+  for (const m of missing) {
+    const s = signerById(m);
+    if (s && (s.status === 'DECEASED' || s.status === 'RETIRED')) {
+      reasons.push(`${s.name}'s window is closed — completion impossible`);
+    }
+  }
+
+  const impossible = missing.some((m) => {
+    const s = signerById(m);
+    return s ? s.status === 'DECEASED' || s.status === 'RETIRED' : false;
+  });
+
+  const verdict = impossible || mispricing <= 0
+    ? 'PASS'
+    : mispricing > listing.askCents
+      ? 'BUY_AT_ASK'
+      : 'BID_UP_TO';
+
+  return {
+    simulated: true,
+    listingId: listing.id as string,
+    verdict,
+    maxBidCents: verdict === 'PASS' ? null : listing.askCents + Math.max(0, Math.trunc(mispricing / 2)),
+    askCents: listing.askCents,
+    projectedCompletedCents: completed,
+    completionCostCents: impossible ? null : completionCost,
+    mispricingCents: mispricing,
+    competitionRisk: listing.competingWatchers > 12 ? 'HIGH'
+      : listing.competingWatchers > 5 ? 'MEDIUM' : 'LOW',
+    reasonCodes: reasons.length > 0 ? reasons : ['No disqualifying signals'],
+  };
+}
+
+export function allBuyBox(): readonly BuyBoxScore[] {
+  const rows = world.listings
+    .map((l) => buyBoxFor(l.id))
+    .filter((r): r is BuyBoxScore => r !== null);
+  return sorted(rows, chain(
+    desc(byNumber<BuyBoxScore>((r) => r.mispricingCents)),
+    byString<BuyBoxScore>((r) => r.listingId),
+  ));
+}
+
+/* ------------------------------------------------------------- portfolio */
+
+export interface PortfolioStats {
+  readonly openCases: number;
+  readonly closedCases: number;
+  readonly failureCases: number;
+  readonly capitalDeployedCents: Cents;
+  readonly wipValueCents: Cents;
+  readonly realisedProfitCents: Cents;
+  readonly medianCycleDays: number;
+  readonly permanentlyIncomplete: number;
+}
+
+export function portfolioStats(): PortfolioStats {
+  let open = 0, closed = 0, failed = 0, capital = 0, wip = 0, realised = 0, incomplete = 0;
+  const cycles: number[] = [];
+  for (const row of caseSummaries()) {
+    const outcome = row.kase.outcome;
+    if (outcome === null) {
+      open++;
+      capital += row.item.acquiredForCents ?? 0;
+      wip += row.valuation.valueCents;
+    } else {
+      closed++;
+      if (outcome !== 'SOLD') failed++;
+      const settled = row.kase.events.find((e) => e.kind === 'SETTLED');
+      if (settled?.amountCents != null) realised += settled.amountCents;
+      const last = row.kase.events[row.kase.events.length - 1];
+      if (last) cycles.push(last.day - row.kase.openedOn);
+    }
+    if (row.completability.verdict === 'PERMANENTLY_INCOMPLETE'
+      || row.completability.verdict === 'PERMANENTLY_IMPAIRED') incomplete++;
+  }
+  const sortedCycles = sorted(cycles, byNumber((n) => n));
+  return {
+    openCases: open, closedCases: closed, failureCases: failed,
+    capitalDeployedCents: capital, wipValueCents: wip, realisedProfitCents: realised,
+    medianCycleDays: sortedCycles.length > 0
+      ? sortedCycles[Math.floor(sortedCycles.length / 2)] : 0,
+    permanentlyIncomplete: incomplete,
+  };
+}
+
+export { addDays };
