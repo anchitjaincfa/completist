@@ -63,10 +63,17 @@ import { caseSummaries, type CaseSummary } from './views';
 
 /* ---------------------------------------------------------------- channel */
 
-/** Above this valuation the item goes to the room. */
-const AUCTION_FLOOR_CENTS: Cents = cents(1_200);
+/**
+ * Above this valuation the item goes to the room.
+ *
+ * Calibrated against the book it actually has to sort, whose closed files
+ * value between roughly $400 and $1,400: a threshold set by intuition rather
+ * than by the data put every file on one channel and made the buyer's premium
+ * -- the one number this surface exists to show -- invisible on all of them.
+ */
+const AUCTION_FLOOR_CENTS: Cents = cents(1_000);
 /** Below the auction floor but above this, private treaty. Below it, listed. */
-const DIRECT_SALE_FLOOR_CENTS: Cents = cents(400);
+const DIRECT_SALE_FLOOR_CENTS: Cents = cents(500);
 
 /**
  * Which channel a closed file exited through, by value band.
