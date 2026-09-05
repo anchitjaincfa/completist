@@ -157,6 +157,11 @@ export async function generateMetadata({
 }: PageProps<'/planner/[caseId]'>): Promise<Metadata> {
   const { caseId } = await params;
   const detail = caseDetail(caseId as CaseId);
+  // notFound() must fire HERE, not in the page body. With a loading.tsx in the
+  // segment Next streams the shell and flushes a 200 before the body runs, so
+  // an unknown id returned HTTP 200 and a permanently-loading page. The
+  // cockpit route already does this; only its comment was copied across.
+  if (!detail) notFound();
   return {
     title: detail ? `Route plan — ${detail.item.title}` : 'Route plan',
     description: detail
