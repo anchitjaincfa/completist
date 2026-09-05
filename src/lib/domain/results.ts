@@ -250,6 +250,18 @@ export interface Settlement {
   readonly simulated: true;
   readonly caseId: CaseId;
   readonly channel: 'AUCTION' | 'DIRECT_SALE' | 'MARKETPLACE';
+  /** Every cent the buyer parts with. At auction: hammer + buyer's premium. */
+  readonly grossRealisationCents: Cents;
+  /**
+   * The TRUE hammer -- the winning bid, excluding the buyer's premium. This is
+   * the base the seller's commission is charged on.
+   *
+   * Both numbers are on the payload because the GAP between them is exactly the
+   * premium wedge, and that wedge is money the consignor never sees on any
+   * statement. Carrying only one of them is how "it sold for $12,000" and "you
+   * received $6,412" end up on two different screens with nothing joining them.
+   * Off-auction channels have no premium, so the two are equal there.
+   */
   readonly hammerCents: Cents;
   readonly lines: readonly WaterfallLine[];
   readonly netProceedsCents: Cents;
