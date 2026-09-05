@@ -1,0 +1,71 @@
+name: scaffold
+on:
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: "branch name to push"
+        required: true
+        default: "generated/scaffold"
+permissions:
+  contents: write
+jobs:
+  scaffold:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
+      - name: Run create-next-app
+        run: |
+          set -euxo pipefail
+          mkdir -p /tmp/gen
+          cd /tmp/gen
+          npx --yes create-next-app@16.3.3 app \
+            --ts --tailwind --eslint --app --src-dir --no-turbopack \
+            --import-alias "@/*" --skip-install --use-npm --yes
+          ls -la app
+
+      - name: Report generated config
+        run: |
+          set -eux
+          cd /tmp/gen/app
+          echo "=== package.json ==="; cat package.json
+          echo "=== tsconfig.json ==="; cat tsconfig.json
+          echo "=== next.config ==="; cat next.config.* || true
+          echo "=== postcss ==="; cat postcss.config.* || true
+          echo "=== eslint ==="; cat eslint.config.* .eslintrc* 2>/dev/null || true
+          echo "=== globals.css ==="; cat src/app/globals.css
+          echo "=== layout ==="; cat src/app/layout.tsx
+          echo "=== tree ==="; find . -type f -not -path './node_modules/*' -not -path './.git/*' | sort
+
+      - name: Overlay onto repo (never touching .github)
+        run: |
+          set -euxo pipefail
+          cd "$GITHUB_WORKSPACE"
+          rsync -a --exclude '.git' --exclude '.github' /tmp/gen/app/ ./
+
+      - name: Assert framework wiring
+        run: |
+          set -eux
+          cd "$GITHUB_WORKSPACE"
+          test -f package.json
+          test -f src/app/layout.tsx
+          test -f src/app/page.tsx
+          grep -q '"next"' package.json
+          grep -q 'tailwindcss' package.json
+
+      - name: Push branch
+        run: |
+          set -euxo pipefail
+          cd "$GITHUB_WORKSPACE"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          BR="${{ inputs.branch }}-${{ github.run_id }}"
+          git checkout -b "$BR"
+          git add -A
+          git commit -m "chore(scaffold): create-next-app@16.3.3 output (run ${{ github.run_id }})"
+          git push origin "$BR"
+          echo "pushed $BR"
