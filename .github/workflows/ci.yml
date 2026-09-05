@@ -1,0 +1,31 @@
+name: ci
+on:
+  push:
+    branches: [main, integration, 'feat/**', 'generated/**']
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        task: [typecheck, lint, test, build, contract]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      # next typegen must run before tsc --noEmit: the generated layout uses
+      # the LayoutProps global that only exists after typegen.
+      - name: typegen
+        run: npx next typegen
+      - name: ${{ matrix.task }}
+        run: npm run ${{ matrix.task }}
