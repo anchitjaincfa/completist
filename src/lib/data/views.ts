@@ -25,6 +25,7 @@ import {
   compsForProperty, membersOf, rosterOf,
 } from '../world';
 import { valueItem, marginalValueOfAdding, standaloneValueMap } from '../engine/valuation';
+import { completedTwin } from '../engine/quote';
 import { assessHarm } from '../engine/harm';
 import { planCase, type PlanRequest } from '../engine/planner';
 import { expand } from '../engine/expand';
@@ -146,7 +147,7 @@ function signatureSpreadDays(kase: Case): number {
 export function buildPlanRequest(
   item: Item, set: RecognizedSet, completability: CompletabilityReport,
   valuation: Valuation, deadlineDay: EpochDay, budgetCents: Cents,
-  scenario: Scenario, asOf: EpochDay = NOW,
+  scenario: Scenario, asOf: EpochDay = NOW, comps: readonly Comp[] = [],
 ): { request: PlanRequest; staleOps: readonly string[] } {
   const overlay = applyWorldOps(world, scenario.world, asOf);
   const opportunities = expand({
@@ -154,12 +155,26 @@ export function buildPlanRequest(
     asOf, horizonDays: PLANNING_HORIZON_DAYS,
   });
 
-  // The completed value the plan is chasing: today's value plus every missing
-  // signature obtained at witnessed tier.
-  let completed = valuation.valueCents;
-  for (const m of completability.missing) {
-    completed += marginalValueOfAdding(item, set, m, 'WITNESSED', overlay.signers);
-  }
+  // The completed value the plan is chasing.
+  //
+  // This MUST value the finished object as a whole, not sum per-signature
+  // marginals. Marginals are not additive: each one is evaluated against the
+  // ORIGINAL item, so with two or more missing members every call sees the
+  // others still absent, `atClosure` is false in all of them, and the
+  // set-closure premium -- the entire economic thesis of this product -- is
+  // added by none of them. Diminishing-returns re-ranking and the soft ceiling
+  // are non-additive for the same reason.
+  //
+  // Summing marginals made `cse_ashfall_bramble` report net uplift of -$19
+  // against a true +$760, which drove the harm gate to recommend SELL_AS_IS on
+  // an item that should plainly be completed.
+  const completedValuation = valueItem({
+    item: completedTwin(item, set),
+    set,
+    signers: overlay.signers,
+    comps,
+  });
+  const completed = completedValuation.valueCents;
 
   return {
     request: {
@@ -203,22 +218,40 @@ export function caseDetail(id: CaseId, scenario: Scenario = EMPTY_SCENARIO): Cas
   );
 
   const { request, staleOps } = buildPlanRequest(
-    item, set, completability, valuation, params.deadlineDay, params.budgetCents, scenario,
+    item, set, completability, valuation, params.deadlineDay, params.budgetCents,
+    scenario, NOW, comps,
   );
   const planning = planCase(request);
 
-  const nextTarget = completability.missing[0] ?? null;
+  // Which signature is "the next one" must come from the PLAN, not from
+  // whichever signer id sorts first alphabetically -- and its cost must be the
+  // cost of the leg that actually collects it, not the whole route divided by
+  // the number of targets. The earlier version compared the marginal value of
+  // the cheapest signer against the average cost of all of them, and that
+  // mismatched comparison was what emitted SELL_AS_IS.
+  const firstLeg =
+    (planning.kind === 'FEASIBLE' && planning.plans[0]?.legs[0]) ||
+    (planning.kind === 'PARTIAL' && planning.best.legs[0]) ||
+    null;
+
+  const plannedNext = firstLeg?.signerIds ?? [];
+  const nextTarget = plannedNext[0] ?? completability.missing[0] ?? null;
+
+  // Value of every signature that first leg collects, against that leg's cost.
   const marginalNextCents = nextTarget
     ? marginalValueOfAdding(item, set, nextTarget, 'WITNESSED', signers)
     : null;
 
-  const marginalCost = planning.kind === 'FEASIBLE' && planning.plans.length > 0
-    ? Math.round(planning.plans[0].costCents / Math.max(1, completability.missing.length))
-    : null;
+  const legValueCents = plannedNext.length > 0
+    ? plannedNext.reduce(
+        (sum, s) => sum + marginalValueOfAdding(item, set, s, 'WITNESSED', signers), 0)
+    : marginalNextCents;
+
+  const marginalCost = firstLeg ? firstLeg.totalCents : null;
 
   const harm = assessHarm({
     item, set, signers, valuation,
-    marginalValueCents: marginalNextCents,
+    marginalValueCents: legValueCents,
     marginalCostCents: marginalCost,
     signatureSpreadDays: signatureSpreadDays(kase),
   });
