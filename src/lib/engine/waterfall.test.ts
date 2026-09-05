@@ -20,7 +20,7 @@ function input(overrides: Partial<SettleInput> = {}): SettleInput {
   return {
     caseId: CASE,
     channel: 'AUCTION',
-    hammerCents: cents(12_000),
+    grossRealisationCents: cents(12_000),
     consignorSplitBps: 7000,
     costs: {
       acquisitionCents: cents(1_450),
@@ -48,16 +48,22 @@ describe('settle', () => {
     describe(channel, () => {
       const s = settle(input({ channel }));
 
-      it('reconciles fees, costs and both sides of the split to the hammer, exactly', () => {
+      it('reconciles fees, costs and both sides of the split to the gross, exactly', () => {
         // FEE and COST lines are negative movements; NET lines are subtotals and
         // are deliberately excluded -- adding them would double-count.
         const fees = sumOf(s, 'FEE');
         const costs = sumOf(s, 'COST');
-        expect(s.hammerCents + fees + costs - s.toConsignorCents - s.toHouseCents).toBe(0);
+        expect(
+          s.grossRealisationCents + fees + costs - s.toConsignorCents - s.toHouseCents,
+        ).toBe(0);
+      });
+
+      it('reports the hammer excluding the premium, and never above the gross', () => {
+        expect(s.hammerCents).toBeLessThanOrEqual(s.grossRealisationCents);
       });
 
       it('agrees with its own summary fields', () => {
-        expect(s.netProceedsCents).toBe(s.hammerCents + sumOf(s, 'FEE'));
+        expect(s.netProceedsCents).toBe(s.grossRealisationCents + sumOf(s, 'FEE'));
         expect(s.totalCostsCents).toBe(-sumOf(s, 'COST'));
         expect(s.netProfitCents).toBe(s.netProceedsCents - s.totalCostsCents);
         expect(s.toConsignorCents + s.toHouseCents).toBe(s.netProfitCents);
@@ -79,24 +85,32 @@ describe('settle', () => {
   }
 
   describe("buyer's premium wedge", () => {
-    it('is charged at auction and recovers the hammer exactly', () => {
+    it('is exactly the gap between the gross realisation and the hammer', () => {
       const s = settle(input({ channel: 'AUCTION' }));
-      const line = s.lines.find((l) => l.label === "Buyer's premium");
+      const line = s.lines.find((l) => l.label === "Buyer's premium wedge");
       expect(line).toBeDefined();
 
       const premium = line ? -line.amountCents : 0;
-      const hammerNet = s.hammerCents - premium;
-      const bps = channelProfile('AUCTION').buyersPremiumBps;
-      // Recovered by division, so the two sides agree to within a rounding cent.
-      expect(Math.abs(premium - applyBps(hammerNet, bps))).toBeLessThanOrEqual(1);
-      // Roughly a sixth of the buyer's cheque never reaches the consignor.
-      expect(premium).toBeGreaterThan(applyBps(s.hammerCents, 1600));
+      // The whole point of carrying both numbers: their difference IS the wedge.
+      expect(s.grossRealisationCents - s.hammerCents).toBe(premium);
     });
 
-    it('is not charged on channels that do not have one', () => {
+    it('recovers the hammer exactly from the buyer\'s invoice', () => {
+      const s = settle(input({ channel: 'AUCTION' }));
+      const premium = s.grossRealisationCents - s.hammerCents;
+      const bps = channelProfile('AUCTION').buyersPremiumBps;
+      // The premium is a percentage OF THE HAMMER, not of the invoice. Recovered
+      // by division, so the two sides agree to within a single rounding cent.
+      expect(Math.abs(premium - applyBps(s.hammerCents, bps))).toBeLessThanOrEqual(1);
+      // Roughly a sixth of the buyer's cheque never reaches the consignor.
+      expect(premium).toBeGreaterThan(applyBps(s.grossRealisationCents, 1600));
+    });
+
+    it('is not charged on channels that do not have one, where hammer equals gross', () => {
       for (const channel of ['DIRECT_SALE', 'MARKETPLACE'] as const) {
         const s = settle(input({ channel }));
-        expect(s.lines.find((l) => l.label === "Buyer's premium")).toBeUndefined();
+        expect(s.lines.find((l) => l.label === "Buyer's premium wedge")).toBeUndefined();
+        expect(s.hammerCents).toBe(s.grossRealisationCents);
       }
     });
 
@@ -108,11 +122,12 @@ describe('settle', () => {
   });
 
   describe("sliding seller's commission", () => {
-    const rateOn = (hammerCents: Cents): number => {
-      const s = settle(input({ channel: 'DIRECT_SALE', hammerCents, costs: {} }));
+    const rateOn = (grossRealisationCents: Cents): number => {
+      const s = settle(input({ channel: 'DIRECT_SALE', grossRealisationCents, costs: {} }));
       const line = s.lines.find((l) => l.label === "Seller's commission");
       const commission = line ? -line.amountCents : 0;
-      return Math.trunc((commission * 10000) / hammerCents);
+      // DIRECT_SALE has no premium, so gross and hammer coincide here.
+      return Math.trunc((commission * 10000) / s.hammerCents);
     };
 
     it('charges small consignments the highest effective rate', () => {
@@ -122,10 +137,12 @@ describe('settle', () => {
 
     it('has no cliff at a band edge', () => {
       // Marginal bands, so one cent more gross can never mean less commission.
-      const s1 = settle(input({ channel: 'DIRECT_SALE', hammerCents: cents(2_000), costs: {} }));
+      const s1 = settle(
+        input({ channel: 'DIRECT_SALE', grossRealisationCents: cents(2_000), costs: {} }),
+      );
       const s2 = settle(input({
         channel: 'DIRECT_SALE',
-        hammerCents: cents(2_000) + 1,
+        grossRealisationCents: cents(2_000) + 1,
         costs: {},
       }));
       expect(s2.netProceedsCents).toBeGreaterThanOrEqual(s1.netProceedsCents);
@@ -160,7 +177,7 @@ describe('settle', () => {
       const s = settle(
         input({
           channel: 'MARKETPLACE',
-          hammerCents: cents(900),
+          grossRealisationCents: cents(900),
           costs: { acquisitionCents: cents(700), signingFeesCents: cents(300), shippingLegs: 2 },
         }),
       );
@@ -168,7 +185,7 @@ describe('settle', () => {
       expect(s.meetsMinimumUplift).toBe(false);
       // And the reconciliation still holds when everyone loses money.
       expect(
-        s.hammerCents + sumOf(s, 'FEE') + sumOf(s, 'COST') - s.toConsignorCents - s.toHouseCents,
+        s.grossRealisationCents + sumOf(s, 'FEE') + sumOf(s, 'COST') - s.toConsignorCents - s.toHouseCents,
       ).toBe(0);
     });
   });
