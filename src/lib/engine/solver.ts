@@ -373,7 +373,10 @@ export function solve(input: SolveInput, objective: Objective): SolveOutcome {
   }
 
   // Terminal: full mask, object HOME, and finishing done before the deadline.
-  let bestFull: { state: State; total: Cents; day: EpochDay } | null = null;
+  let bestFull:
+    | { state: State; total: Cents; day: EpochDay;
+        retCents: Cents; retFrom: string; retSlots: number }
+    | null = null;
   let earliestFullDay: EpochDay | null = null;
   let cheapestFullCents: Cents | null = null;
 
