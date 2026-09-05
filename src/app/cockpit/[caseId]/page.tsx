@@ -17,7 +17,7 @@ import type {
   Signer,
 } from '@/lib/domain/types';
 import type { HarmVerdict, Plan, PlanningResult, ValuationLine } from '@/lib/domain/results';
-import { runnerById, signerById } from '@/lib/world';
+import { world, runnerById, signerById } from '@/lib/world';
 import { Countdown, DateText, Money, MoneyShort, Pct, SimBadge } from '@/lib/ui/format';
 import {
   Badge,
@@ -1020,6 +1020,21 @@ interface PageParams {
  * renders the right document under a 200, because by then the response has
  * already begun streaming.
  */
+/**
+ * Enumerate every case id at build time and refuse anything else.
+ *
+ * `notFound()` alone was not enough here: with a `loading.tsx` in the segment,
+ * Next streams the shell and flushes a 200 before the page body runs, so an
+ * unknown id rendered the correct not-found document under the WRONG status
+ * code. The case book is a fixed, known set, so enumerating it turns an
+ * unknown id into a real 404 -- and makes every one of these pages static.
+ */
+export const dynamicParams = false;
+
+export function generateStaticParams(): Array<{ caseId: string }> {
+  return world.cases.map((c) => ({ caseId: c.id as string }));
+}
+
 export async function generateMetadata({ params }: PageParams): Promise<Metadata> {
   const { caseId } = await params;
   const detail = caseDetail(caseId as CaseId);
