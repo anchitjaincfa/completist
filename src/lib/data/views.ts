@@ -15,7 +15,7 @@ import { WORLD_NOW, addDays } from '../core/time';
 import type { CaseId, ItemId, ListingId, SignerId } from '../core/ids';
 import { sorted, byNumber, byString, chain, desc } from '../core/order';
 import type {
-  Case, Comp, Item, Property, RecognizedSet, Signer, SignatureCell,
+  AuthTier, Case, Comp, Item, Property, RecognizedSet, Signer, SignatureCell,
 } from '../domain/types';
 import type {
   BuyBoxScore, CompletabilityReport, HarmAssessment, PlanningResult, Valuation,
@@ -176,6 +176,25 @@ export function buildPlanRequest(
   });
   const completed = completedValuation.valueCents;
 
+  /**
+   * Value a SPECIFIC route's outcome: only the signatures it actually obtains,
+   * each at the tier that route lands on. Supplied to the planner so a plan
+   * that pays more for witnessed tier can genuinely out-earn a cheaper one --
+   * without it, projected value is a constant and the cheapest route wins net
+   * uplift by construction.
+   */
+  const valueForRoute = (obtained: readonly SignerId[], floorTier: AuthTier): Cents => {
+    const got = new Set(obtained.map((o) => o as string));
+    const cells = item.cells.map((cell) =>
+      cell.presence === 'ABSENT' && got.has(cell.signerId as string)
+        ? { ...cell, presence: 'PRESENT_GOOD' as const, quality: 8,
+            authTier: floorTier, loaRef: null,
+            note: 'Projected under this route.' }
+        : cell,
+    );
+    return valueItem({ item: { ...item, cells }, set, signers: overlay.signers, comps }).valueCents;
+  };
+
   return {
     request: {
       targets: completability.missing,
@@ -193,6 +212,7 @@ export function buildPlanRequest(
       standaloneValue: standaloneValueMap(overlay.signers),
       completedValueCents: completed,
       currentValueCents: valuation.valueCents,
+      valueForRoute,
     },
     staleOps: overlay.staleOps,
   };
