@@ -135,8 +135,10 @@ export function assessHarm(input: AssessHarmInput): HarmAssessment {
       label: 'Inscribed to a named recipient',
       detail:
         'A personalised item has an addressable market of one. The inscription cannot be ' +
-        'removed, and every further signature is added on top of that discount.',
-      impactCents: applyBps(value, PERSONALISATION_HARM_BPS),
+        'removed, and every further signature is added on top of that discount. ' +
+        'ALREADY TAKEN: this discount is subtracted in the valuation above; it is shown ' +
+        'here so the reason is visible, not as a further deduction.',
+      impactCents: 0,
     });
   }
 
@@ -146,8 +148,9 @@ export function assessHarm(input: AssessHarmInput): HarmAssessment {
       label: `Mixed authentication, floor ${valuation.floorTier.toLowerCase()}`,
       detail:
         'The item carries more than one tier of evidence. Buyers price the story, and a story ' +
-        'with a soft link in it is a story that gets negotiated.',
-      impactCents: applyBps(value, MIXED_PROVENANCE_HARM_BPS[valuation.floorTier]),
+        'with a soft link in it is a story that gets negotiated. ' +
+        'ALREADY TAKEN: the mixed-provenance haircut is subtracted in the valuation above.',
+      impactCents: 0,
     });
   }
 
@@ -164,7 +167,11 @@ export function assessHarm(input: AssessHarmInput): HarmAssessment {
       detail:
         'The object is priced at what this format realises regardless of how many more names ' +
         'go on it. Completion spends real money to move a number that has stopped moving.',
-      impactCents: marginalCost ?? applyBps(value, CEILING_BOUND_IMPACT_BPS),
+      // Impact is the money at risk of being spent for nothing -- expressed as
+      // a share of value, not as an absolute route cost. Booking a cost here
+      // and then dividing by value to gate DO_NOT_COMPLETE mixed units in one
+      // ratio.
+      impactCents: applyBps(value, CEILING_BOUND_IMPACT_BPS),
     });
   }
 
