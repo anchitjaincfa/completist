@@ -22,6 +22,7 @@ export const metadata: Metadata = {
 };
 
 const NAV = [
+  { href: '/intake', label: 'Intake' },
   { href: '/', label: 'Cockpit' },
   { href: '/sourcing', label: 'Sourcing' },
   { href: '/signers', label: 'Signers' },
