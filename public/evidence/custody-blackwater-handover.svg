@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 400" width="640" height="400" role="img" aria-labelledby="slate-title slate-desc">
+  <title id="slate-title">Simulated evidence slate: Handover photographed and acknowledged at Blackwater</title>
+  <desc id="slate-desc">A placeholder card, not a photograph. Completist is a simulation and holds no images of real people, objects or events. Handover photographed and acknowledged at Blackwater. Evidence reference SIM-CUS-BLACKWATER-001.</desc>
+  <style>
+    :root {
+      color: #17140f;
+      --ground: #f4f1e8;
+      --panel: #fbf9f3;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        color: #f2ecdf;
+        --ground: #0e0d0b;
+        --panel: #191713;
+      }
+    }
+    .ground { fill: var(--ground); }
+    .panel  { fill: var(--panel); stroke: currentColor; stroke-opacity: 0.4; stroke-width: 1.5; }
+    .rule   { stroke: currentColor; stroke-opacity: 0.28; stroke-width: 1; }
+    .mark   { stroke: currentColor; stroke-opacity: 0.55; stroke-width: 1.5; fill: none; }
+    .hatch  { stroke: currentColor; stroke-opacity: 0.22; stroke-width: 6; }
+    text    { fill: currentColor; }
+    .mono   { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace; }
+    .sans   { font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+    .eyebrow { font-size: 11px; letter-spacing: 1.6px; text-transform: uppercase; fill-opacity: 0.7; }
+    .stamp  { font-size: 46px; letter-spacing: 9px; font-weight: 700; fill-opacity: 0.92; }
+    .sub    { font-size: 11.5px; letter-spacing: 2.6px; fill-opacity: 0.65; }
+    .caption { font-size: 17px; font-weight: 600; }
+    .body   { font-size: 13px; fill-opacity: 0.75; }
+    .ref    { font-size: 11px; letter-spacing: 1.1px; fill-opacity: 0.8; }
+  </style>
+
+  <rect class="ground" x="0" y="0" width="640" height="400"/>
+  <rect class="panel" x="14.75" y="14.75" width="610.5" height="370.5" rx="4"/>
+
+  <g class="mark">
+    <path d="M31 47 V31 H47"/>
+    <path d="M593 31 H609 V47"/>
+    <path d="M609 353 V369 H593"/>
+    <path d="M47 369 H31 V353"/>
+  </g>
+
+  <text class="mono eyebrow" x="46" y="62">Custody · handover</text>
+  <text class="mono eyebrow" x="594" y="62" text-anchor="end">Completist</text>
+  <line class="rule" x1="46" y1="76" x2="594" y2="76"/>
+
+  <g class="hatch">
+    <path d="M46 96 H594" stroke-dasharray="14 10"/>
+  </g>
+
+  <text class="mono stamp" x="320" y="176" text-anchor="middle">SIMULATED</text>
+  <text class="mono sub" x="320" y="200" text-anchor="middle">NO PHOTOGRAPH EXISTS</text>
+
+  <line class="rule" x1="140" y1="226" x2="500" y2="226"/>
+
+  <text class="sans caption" x="320" y="256" text-anchor="middle">Handover photographed and acknowledged at Blackwater</text>
+  <text class="sans body" x="320" y="280" text-anchor="middle">The last custody record on this file. The holder was unbonded and</text>
+  <text class="sans body" x="320" y="299" text-anchor="middle">uninsured, and went dark nine days later.</text>
+
+  <g class="hatch">
+    <path d="M46 326 H594" stroke-dasharray="14 10"/>
+  </g>
+
+  <text class="mono ref" x="46" y="356">Evidence ref SIM-CUS-BLACKWATER-001</text>
+  <text class="mono ref" x="594" y="356" text-anchor="end">Invented data</text>
+</svg>
