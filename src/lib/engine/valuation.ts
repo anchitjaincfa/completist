@@ -127,12 +127,22 @@ export const PLACEMENT_HARM_BPS: Readonly<Record<PlacementPreset, number>> = {
 export const PLACEMENT_COMFORT: Readonly<Record<PlacementPreset, number>> = {
   BALANCED: 8,
   BORDER_ONLY: 6,
-  CROWDED_CORNER: 2,
+  CROWDED_CORNER: 3,
   ACROSS_ARTWORK: 3,
 };
 
-/** Each signature past comfort adds this share of the base placement harm. */
-export const PLACEMENT_ESCALATION_BPS = 6000;
+/**
+ * Each signature past comfort adds this share of the base placement harm,
+ * and the total is capped at PLACEMENT_ESCALATION_CAP x the base.
+ *
+ * The first attempt at this used a 60% slope with no cap, which was tuned to
+ * nothing and immediately overshot: it flipped a healthy +$349 case to -$75
+ * purely on crowding. Density has to matter, but it must not be able to swamp
+ * the rest of the model -- a crowded corner discounts an item, it does not
+ * halve it.
+ */
+export const PLACEMENT_ESCALATION_BPS = 3000;
+export const PLACEMENT_ESCALATION_CAP = 3;
 
 /** Harm: a personalised item has a market of exactly one buyer. */
 export const PERSONALISATION_HARM_BPS = 2200;
@@ -360,8 +370,10 @@ export function valueItem(input: ValueItemInput): Valuation {
   if (placementBps > 0) {
     const occupied = ranked.length + tainted.length;
     const excess = Math.max(0, occupied - PLACEMENT_COMFORT[item.placement]);
-    const escalatedBps =
-      placementBps + Math.trunc((placementBps * excess * PLACEMENT_ESCALATION_BPS) / 10000);
+    const escalatedBps = Math.min(
+      placementBps + Math.trunc((placementBps * excess * PLACEMENT_ESCALATION_BPS) / 10000),
+      placementBps * PLACEMENT_ESCALATION_CAP,
+    );
     const amount = -applyBps(harmBasis, escalatedBps);
     harmTotal += amount;
     lines.push({
