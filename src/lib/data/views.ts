@@ -260,8 +260,21 @@ export function caseDetail(id: CaseId, scenario: Scenario = EMPTY_SCENARIO): Cas
     (planning.kind === 'FEASIBLE' ? planning.plans[0] : null) ??
     (planning.kind === 'PARTIAL' ? planning.best : null);
 
-  const completionUpliftCents = bestPlan ? bestPlan.upliftCents : null;
-  const completionCostCents = bestPlan ? bestPlan.costCents : null;
+  // The economics must be computable even when there is NO route, or the gate
+  // goes quiet on exactly the files that need judgement most -- an item can be
+  // time- or budget-infeasible today and still be one whose completion would
+  // destroy value, and "sell it as it stands" is the right answer for it
+  // regardless of whether a courier could have got there in time.
+  //
+  // Uplift comes from the valuations, not the plan. Cost falls back to the
+  // signers' own fee bands plus per-leg overhead when no route priced it.
+  const completionUpliftCents = completed - valuation.valueCents;
+  const completionCostCents = bestPlan
+    ? bestPlan.costCents
+    : completability.missing.reduce((sum, m) => {
+        const sg = signerById(m);
+        return sum + (sg ? sg.typicalFeeCents + 9_500 : 9_500);
+      }, 0);
 
   // Still reported on its own terms: what one more signature is worth, for the
   // signature the plan actually collects first.
