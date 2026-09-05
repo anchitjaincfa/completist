@@ -447,6 +447,8 @@ export default function PortfolioPage() {
   const failureShare =
     stats.closedCases === 0 ? 0 : Math.round((stats.failureCases / stats.closedCases) * 100);
 
+  const closedRows = rows.filter((row) => row.kase.outcome !== null);
+
   const counts = new Map<CaseOutcome, number>();
   let open = 0;
   for (const row of rows) {
@@ -482,7 +484,7 @@ export default function PortfolioPage() {
   return (
     <DirectoryPage<ClosingWindow>
       eyebrow="The book"
-      title="A quarter of this book ended badly, and the curve says why"
+      title={`${stats.failureCases} of the ${totalCases} files on this book ended badly, and the curve says why`}
       description={
         <>
           <p>
@@ -508,7 +510,7 @@ export default function PortfolioPage() {
             <StatTile
               label="Closed cases"
               value={stats.closedCases}
-              delta={`${failureShare}% ended badly`}
+              delta={`${failureShare}% of the ${stats.closedCases} closed ended badly`}
               deltaTone="negative"
               footnote={`${stats.failureCases} of ${stats.closedCases} closed as something other than a completed sale.`}
             />
@@ -525,10 +527,17 @@ export default function PortfolioPage() {
           </div>
           <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
             <StatTile
-              label="Realised proceeds"
+              label="Realised profit, net"
               value={<MoneyShort cents={stats.realisedProfitCents} />}
-              deltaTone="positive"
-              footnote="Settled amounts on closed cases, before the consignor split."
+              deltaTone={stats.realisedProfitCents < 0 ? 'negative' : 'positive'}
+              footnote={
+                <>
+                  Settled amounts on closed cases, AFTER the channel&rsquo;s commission and after
+                  the consignor split — which is why it can be, and is, negative. One abandoned case
+                  never reached a settlement entry and contributes zero rather than its written-off
+                  costs.
+                </>
+              }
             />
             <StatTile
               label="Median cycle"
@@ -612,6 +621,24 @@ export default function PortfolioPage() {
           rowClassName={(row) => (row.failure && row.count > 0 ? 'bg-negative-soft/30' : undefined)}
           caption="Case outcomes with counts and share of the book"
         />
+        <CardBody className="border-t border-rule">
+          <p className="text-xs leading-5 text-ink-muted">
+            Every closed file has a full exit waterfall behind it — gross realisation, the
+            buyer&rsquo;s premium wedge, the fee stack, expenses off the top and the split:
+          </p>
+          <ul className="mt-2 flex flex-wrap gap-x-4 gap-y-1.5">
+            {closedRows.map((row) => (
+              <li key={row.kase.id as string}>
+                <Link
+                  href={routeHref(`/settlement/${row.kase.id as string}`)}
+                  className="text-xs text-accent-ink underline decoration-accent/40 underline-offset-2 hover:decoration-accent"
+                >
+                  {row.item.title}
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </CardBody>
         <CardFooter>
           Failures are counted, not hidden. A completion desk that never reports an abandoned case
           is either not taking hard items or is not telling you about them.
