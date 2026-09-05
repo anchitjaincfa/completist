@@ -4,19 +4,24 @@
  * This is where amateurs actually lose money, so the stack is modelled in full
  * and nothing is netted off quietly.
  *
- * ONE DEFINITION MATTERS MORE THAN THE REST. `hammerCents` here is the GROSS
- * REALISATION -- every cent the buyer parts with. At auction the invoice is
- * hammer plus buyer's premium, and the consignor sees neither number: the
- * premium is revenue to the house and was never the consignor's money. Treating
- * the premium as an off-ledger footnote would let the waterfall reconcile
- * perfectly while still lying about where roughly a sixth of the buyer's cheque
- * went. Stripping it as the first line is what makes "it sold for $12,000" and
- * "you received $6,412" appear on the same screen with every step between them
- * visible.
+ * TWO NUMBERS, NOT ONE, AND THE TRADE NAMES THEM PRECISELY.
+ *
+ *   grossRealisationCents -- every cent the buyer parts with: the invoice total.
+ *   hammerCents           -- the HAMMER: the winning bid, excluding the premium.
+ *
+ * In this trade "hammer price" always excludes the buyer's premium. The buyer
+ * pays hammer + premium; the seller's commission is charged on the hammer; the
+ * premium is revenue to the house and never touches the consignor. Collapsing
+ * the two into one field named `hammerCents` -- which an earlier draft did --
+ * is a domain error a knowledgeable viewer spots immediately, and it hides the
+ * one wedge this screen exists to expose.
+ *
+ * So the input is the buyer's total, the premium is stripped as the first line,
+ * and BOTH numbers land on the payload. Their difference is exactly the wedge.
  *
  * RECONCILIATION IS EXACT, to the cent:
  *
- *     hammerCents = channel fees + expenses + toConsignor + toHouse
+ *     grossRealisationCents = channel fees + expenses + toConsignor + toHouse
  *
  * which is enforced structurally rather than by arithmetic luck: `toHouse` is
  * computed as the RESIDUAL after the consignor's share, so a rounding cent can
@@ -140,8 +145,8 @@ export function expectedGrossCents(
   appraisedValueCents: Cents,
 ): Cents {
   const p = channelProfile(channel);
-  // The premium sits on top of the hammer, so the buyer's total outlay -- which
-  // is what `hammerCents` means here -- includes it.
+  // The premium sits on top of the hammer, so the buyer's total outlay -- the
+  // gross realisation, which is what this function returns -- includes it.
   const hammer = applyBps(appraisedValueCents, p.realisationBps);
   return hammer + applyBps(hammer, p.buyersPremiumBps);
 }
@@ -189,8 +194,11 @@ export interface SettleCostInput {
 export interface SettleInput {
   readonly caseId: CaseId;
   readonly channel: Settlement['channel'];
-  /** GROSS realisation: every cent the buyer parts with. See the module note. */
-  readonly hammerCents: Cents;
+  /**
+   * Every cent the buyer parts with: the invoice total, premium included.
+   * NOT the hammer -- `settle` derives the hammer from this. See the module note.
+   */
+  readonly grossRealisationCents: Cents;
   readonly consignorSplitBps: number;
   /** The gate: below this the case was not worth running. */
   readonly minimumUpliftCents?: Cents;
@@ -207,7 +215,7 @@ const DEFAULT_MINIMUM_UPLIFT = cents(250);
 
 export function settle(input: SettleInput): Settlement {
   const profile = channelProfile(input.channel);
-  const gross = input.hammerCents;
+  const gross = input.grossRealisationCents;
   const costs = input.costs ?? {};
 
   const lines: WaterfallLine[] = [];
@@ -217,7 +225,7 @@ export function settle(input: SettleInput): Settlement {
     detail:
       profile.buyersPremiumBps > 0
         ? 'the buyer\'s invoice total: hammer plus buyer\'s premium'
-        : 'the buyer\'s payment in full',
+        : 'the buyer\'s payment in full; this channel has no buyer\'s premium, so it is also the hammer',
     amountCents: gross,
     kind: 'GROSS',
   });
@@ -240,9 +248,11 @@ export function settle(input: SettleInput): Settlement {
   };
 
   chargeFee(
-    'Buyer\'s premium',
-    `${profile.buyersPremiumBps / 100}% of hammer, paid by the buyer to the house. It never belonged ` +
-      'to the consignor and never appears in the settlement statement, which is exactly why it is here.',
+    'Buyer\'s premium wedge',
+    `${profile.buyersPremiumBps / 100}% on top of the ${formatCents(hammerNet)} hammer, paid by the buyer to ` +
+      'the house. THIS MONEY NEVER BELONGS TO THE CONSIGNOR: it is not part of the hammer, it is not ' +
+      'commissionable, and it appears on no settlement statement. It is shown here because it is the ' +
+      'single largest gap between what the buyer paid and what the consignor receives.',
     buyersPremium,
   );
 
@@ -355,7 +365,10 @@ export function settle(input: SettleInput): Settlement {
     simulated: true,
     caseId: input.caseId,
     channel: input.channel,
-    hammerCents: gross,
+    grossRealisationCents: gross,
+    // The true hammer: gross less the premium wedge. Equal to gross on the
+    // channels that have no premium.
+    hammerCents: hammerNet,
     lines,
     netProceedsCents,
     totalCostsCents: costsTotal,
