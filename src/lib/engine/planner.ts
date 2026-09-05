@@ -16,9 +16,10 @@ import type { EpochDay } from '../core/time';
 import { dayOfSlot, addDays } from '../core/time';
 import { PPM } from '../core/hazard';
 import type { SignerId } from '../core/ids';
+import { HOME } from '../core/ids';
 import { sorted, byNumber, byString, chain } from '../core/order';
 import type {
-  Channel, ItemFormat, Opportunity, Runner, Signer,
+  AuthTier, Channel, ItemFormat, Opportunity, Runner, Signer,
 } from '../domain/types';
 import type {
   Contingency, FrontierPoint, Plan, PlanLabel, PlanningResult, RiskFactor,
@@ -42,6 +43,17 @@ export interface PlanRequest {
   /** Projected completed value, for uplift reporting. */
   readonly completedValueCents: Cents;
   readonly currentValueCents: Cents;
+  /**
+   * Value the finished object for a SPECIFIC route -- given which signatures it
+   * obtains and the floor tier it lands on.
+   *
+   * Without this, projected value was a request-level constant, so
+   * netUplift = const - cost and the cost-optimal route won net uplift by
+   * construction. The card labelled "highest net uplift" then always showed
+   * the LOWEST, under a rationale about paying more for a better tier. The
+   * solver computes a per-route value fold; the facade was discarding it.
+   */
+  readonly valueForRoute?: (obtained: readonly SignerId[], floorTier: AuthTier) => Cents;
 }
 
 function toSolveInput(req: PlanRequest, deadlineDay = req.deadlineDay, budget = req.budgetCents): SolveInput {
@@ -188,12 +200,15 @@ function riskBreakdown(route: SolvedRoute, signers: readonly Signer[]): readonly
 function toPlan(
   route: SolvedRoute, label: PlanLabel, req: PlanRequest, binding: string,
 ): Plan {
-  const uplift = req.completedValueCents - req.currentValueCents;
+  const projected = req.valueForRoute
+    ? req.valueForRoute(route.obtained, route.floorTier)
+    : req.completedValueCents;
+  const uplift = projected - req.currentValueCents;
   return {
     simulated: true,
     id: `${label}-${route.legs.map((l) => l.opportunityId).join('.')}`,
     label,
-    legs: route.legs.map((l, i) => ({
+    legs: [...route.legs.map((l, i) => ({
       index: i,
       kind: 'SIGNING' as const,
       opportunityId: l.opportunityId,
@@ -214,13 +229,40 @@ function toPlan(
       rejectedAlternative: null,
       rejectedDeltaCents: null,
     })),
+    // The journey home. Its cost was always inside the headline total; without
+    // a leg to carry it the itinerary could not add up to its own total.
+    ...(route.returnCents > 0
+      ? [{
+          index: route.legs.length,
+          kind: 'RETURN' as const,
+          opportunityId: null,
+          channelId: null,
+          label: `Return to the desk from ${route.returnFromCity}`,
+          city: route.returnFromCity,
+          startSlot: route.legs.length > 0
+            ? route.legs[route.legs.length - 1].endSlot : 0,
+          endSlot: (route.legs.length > 0
+            ? route.legs[route.legs.length - 1].endSlot : 0) + route.returnSlots,
+          holderId: HOME,
+          signerIds: [] as readonly SignerId[],
+          authTier: null,
+          feeCents: 0,
+          admissionCents: 0,
+          transferCents: route.returnCents,
+          runnerCents: 0,
+          totalCents: route.returnCents,
+          rationale: 'Insured return to the desk, then authentication and finishing.',
+          rejectedAlternative: null,
+          rejectedDeltaCents: null,
+        }]
+      : [])],
     costCents: route.costCents,
     expectedLossCents: route.expectedLossCents,
     completionDay: route.completionDay,
     elapsedDays: route.completionDay - req.asOf,
     signersObtained: route.obtained,
     resultingFloorTier: route.floorTier,
-    projectedValueCents: req.completedValueCents,
+    projectedValueCents: projected,
     upliftCents: uplift,
     netUpliftCents: uplift - route.costCents,
     survivalPpm: routeSurvivalPpm(route),
@@ -283,13 +325,25 @@ function sweepFrontier(req: PlanRequest, best: SolvedRoute): readonly FrontierPo
  */
 function contingencies(req: PlanRequest, route: SolvedRoute): readonly Contingency[] {
   const byId = new Map(req.signers.map((s) => [s.id as string, s]));
+  const eventOfLeg = new Map(
+    req.opportunities.map((o) => [o.id as string, o.eventId as string]),
+  );
   const out: Contingency[] = [];
   route.legs.forEach((leg, legIndex) => {
     for (const sid of leg.signerIds) {
       const sg = byId.get(sid as string);
       if (!sg) continue;
-      // Re-solve with this opportunity removed: the cheapest recovery.
-      const without = req.opportunities.filter((o) => o.id !== leg.opportunityId);
+      // Re-solve with THIS SIGNER'S offer withdrawn at this event -- not with
+      // the whole opportunity deleted. Removing the opportunity gave every
+      // signer on a leg an identical row, and the "recovery" was usually the
+      // next expanded day of the same event, i.e. re-approaching the vendor who
+      // just refused. It answered the product's flagship question with
+      // "$0.00, 0 days".
+      const without = req.opportunities.map((o) =>
+        (o.eventId as string) === (eventOfLeg.get(leg.opportunityId as string) ?? '')
+          ? { ...o, offers: o.offers.filter((off) => off.signerId !== sid) }
+          : o,
+      );
       const alt = solve({ ...toSolveInput(req), opportunities: without }, 'COST');
       if (alt.kind === 'SOLVED') {
         out.push({
@@ -369,10 +423,19 @@ export function planCase(req: PlanRequest): PlanningResult {
         contingencies: contingencies(req, byCost.bestPartial),
       };
     }
+    // The search returned nothing at all -- not even a partial. That is almost
+    // always the budget starving the prune, and it is NOT evidence that these
+    // signers never appear. Declaring named people permanently unreachable on
+    // no evidence is the worst answer this product can give, so say what is
+    // actually known instead.
     return {
-      simulated: true, kind: 'STRUCTURALLY_INFEASIBLE',
-      reason: 'NO_APPEARANCE', blockingSigners: req.targets,
-      explanation: 'No combination of reachable windows completes this set.',
+      simulated: true, kind: 'BUDGET_INFEASIBLE',
+      minimumFeasibleCents: byCost.cheapestFullCents ?? req.budgetCents,
+      budgetCents: req.budgetCents,
+      overageCents: Math.max(0, (byCost.cheapestFullCents ?? 0) - req.budgetCents),
+      explanation:
+        'No route survives the current budget — not even a partial one. Raise the ' +
+        'budget to see what the set actually costs; nothing here is structurally closed.',
     };
   }
 
