@@ -28,6 +28,7 @@ const NAV = [
   { href: '/signers', label: 'Signers' },
   { href: '/calendar', label: 'Calendar' },
   { href: '/portfolio', label: 'Portfolio' },
+  { href: '/settlement', label: 'Settlement' },
   { href: '/methodology', label: 'Methodology' },
 ] as const;
 
