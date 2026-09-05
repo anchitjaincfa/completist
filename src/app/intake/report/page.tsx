@@ -5,9 +5,9 @@ import type { ReactNode } from 'react';
 import { dayOfSlot } from '@/lib/core/time';
 import { NOW } from '@/lib/data/views';
 import type {
-  CompletabilityVerdict, HarmVerdict, Plan, PlanningResult, ValuationLine,
+  HarmVerdict, Plan, PlanningResult, ValuationLine,
 } from '@/lib/domain/results';
-import type { Signer } from '@/lib/domain/types';
+import type { CompletabilityVerdict, Signer } from '@/lib/domain/types';
 import { quote, type QuoteResult } from '@/lib/engine/quote';
 import { Countdown, DateShort, DateText, Money, MoneyShort, Pct, SimBadge } from '@/lib/ui/format';
 import {
