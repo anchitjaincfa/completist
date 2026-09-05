@@ -1,0 +1,47 @@
+name: lockfile
+on:
+  workflow_dispatch:
+    inputs:
+      base:
+        description: "branch to generate the lockfile for"
+        required: true
+permissions:
+  contents: write
+jobs:
+  lockfile:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.base }}
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
+      - name: Generate lockfile
+        run: npm install --package-lock-only --ignore-scripts
+
+      - name: Prove npm ci works from it
+        run: npm ci --ignore-scripts
+
+      - name: Prove regeneration is reproducible
+        run: |
+          set -eux
+          cp package-lock.json /tmp/lock.a
+          rm -f package-lock.json
+          npm install --package-lock-only --ignore-scripts
+          diff -u /tmp/lock.a package-lock.json && echo "lockfile is reproducible"
+
+      - name: Record what actually resolved
+        run: |
+          npm ls typescript eslint next react tailwindcss vitest --depth=0 || true
+
+      - name: Push lockfile
+        run: |
+          set -euxo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add package-lock.json
+          git commit -m "chore(deps): generate package-lock.json on runner (run ${{ github.run_id }})" || echo "no change"
+          git push origin HEAD:${{ inputs.base }}
