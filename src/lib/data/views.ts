@@ -268,7 +268,10 @@ export function caseDetail(id: CaseId, scenario: Scenario = EMPTY_SCENARIO): Cas
   //
   // Uplift comes from the valuations, not the plan. Cost falls back to the
   // signers' own fee bands plus per-leg overhead when no route priced it.
-  const completionUpliftCents = completed - valuation.valueCents;
+  const completedValueCents = valueItem({
+    item: completedTwin(item, set), set, signers, comps,
+  }).valueCents;
+  const completionUpliftCents = completedValueCents - valuation.valueCents;
   const completionCostCents = bestPlan
     ? bestPlan.costCents
     : completability.missing.reduce((sum, m) => {
