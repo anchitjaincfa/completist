@@ -266,7 +266,7 @@ export function solve(input: SolveInput, objective: Objective): SolveOutcome {
           let mask = s.mask;
           let fee = 0;
           let value = s.value;
-          let signerHazards: Ppm[] = [];
+          const signerHazards: Ppm[] = [];
           const taken: SignerId[] = [];
           for (let b = 0; b < k; b++) {
             if (!(sub & (1 << b))) continue;
