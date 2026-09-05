@@ -958,7 +958,14 @@ export default async function PlannerCasePage({
           <figure className="mt-5">
             <FrontierChart points={frontier} deadlineDay={detail.deadlineDay} />
             <figcaption className="mt-3 max-w-prose text-sm leading-6 text-ink-muted">
-              {perWeek !== null && perWeek > 0 ? (
+              {frontier.length === 1 ? (
+                <>
+                  <strong className="font-semibold text-ink">One achievable completion date.</strong>{' '}
+                  The sweep tried every cap between the recommended date and your deadline and each
+                  one returns this same route, so there is no later, cheaper date to trade against.
+                  Patience buys nothing here — take it.
+                </>
+              ) : perWeek !== null && perWeek > 0 ? (
                 <>
                   <strong className="font-semibold text-ink">
                     Each extra week of patience saves about <Money cents={perWeek} />.
@@ -980,19 +987,25 @@ export default async function PlannerCasePage({
                   Cost is flat across every achievable date, so take the earliest one.
                 </>
               )}{' '}
-              The cost axis does not start at zero — the question is the spread between these
-              routes, and a zero-anchored axis would flatten it to nothing.{' '}
-              {frontier.length === 1 ? (
-                'There is exactly one achievable completion date inside the deadline, so the frontier is a single point.'
-              ) : (
+              {frontier.length > 1 ? (
                 <>
                   {frontier.length} achievable dates, from{' '}
                   <DateShort day={frontier[0].completionDay} /> to{' '}
-                  <DateShort day={frontier[frontier.length - 1].completionDay} />.
+                  <DateShort day={frontier[frontier.length - 1].completionDay} />.{' '}
                 </>
-              )}
+              ) : null}
+              The cost axis does not start at zero — the question is the spread between these
+              routes, and a zero-anchored axis would flatten it to nothing.
             </figcaption>
           </figure>
+        ) : selected ? (
+          <p className="mt-5 max-w-prose rounded-sm border border-dashed border-rule-strong bg-paper-raised px-4 py-5 text-sm leading-6 text-ink-muted">
+            No curve to draw, and the reason is itself the answer. The sweep steps a completion cap
+            out from the recommended date to your deadline, and this route has only{' '}
+            {detail.deadlineDay - selected.completionDay} days of slack — not enough room for a
+            second cap, so there is no later date to trade cost against. Push the deadline out in
+            the sandbox below and the frontier appears.
+          </p>
         ) : (
           <p className="mt-5 max-w-prose rounded-sm border border-dashed border-rule-strong bg-paper-raised px-4 py-5 text-sm leading-6 text-ink-muted">
             No frontier: there is no complete route to sweep. A frontier is the set of exactly
