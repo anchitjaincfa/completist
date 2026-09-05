@@ -158,6 +158,13 @@ export function valueItem(input: ValueItemInput): Valuation {
   const { item, set, signers } = input;
   const comps = input.comps ?? [];
   const standalone = standaloneValueMap(signers);
+
+  // Label breakdown rows with the signer's NAME, never the raw branded id.
+  // The intake report already humanised this field; the cockpit rendered
+  // "sgn_ilyich" verbatim on the flagship explainable panel -- one producer
+  // field, two consumers, one of which forgot.
+  const nameIndex = new Map(signers.map((sg) => [sg.id as string, sg.name]));
+  const nameOf = (id: string): string => nameIndex.get(id) ?? id;
   const lines: ValuationLine[] = [];
 
   /* --- 1. object base, adjusted by condition ---------------------------- */
@@ -210,7 +217,7 @@ export function valueItem(input: ValueItemInput): Valuation {
     afterDiminishing.push(applyBps(scaled, diminishingReturnsBps(rank)));
 
     lines.push({
-      label: `Signature ${rank + 1}: ${cell.signerId}`,
+      label: `Signature ${rank + 1}: ${nameOf(cell.signerId as string)}`,
       detail:
         `standalone ${formatCents(raw)} at ${tier.toLowerCase()} (${bpsPct(AUTH_TIER_BPS[tier])}); ` +
         `rank ${rank + 1} of ${ranked.length} by pre-tier standalone value`,
@@ -249,7 +256,7 @@ export function valueItem(input: ValueItemInput): Valuation {
     );
     taintTotal += penalty;
     lines.push({
-      label: `Tainted cell: ${cell.signerId}`,
+      label: `Tainted cell: ${nameOf(cell.signerId as string)}`,
       detail:
         'judged not genuine. The position is occupied and the defect is unremovable, so this ' +
         'costs the value it would have carried plus a share of the object itself. A "complete" ' +
