@@ -27,6 +27,7 @@ import { world } from '@/lib/world';
 import { NOW, caseDetail } from '@/lib/data/views';
 import type {
   Contingency,
+  LegKind,
   Plan,
   PlanLabel,
   PlanLeg,
@@ -72,6 +73,42 @@ const TIER_LABEL: Readonly<Record<AuthTier, string>> = {
   UNAUTHENTICATED: 'Unauthenticated',
   OPINION: 'Opinion',
   WITNESSED: 'Witnessed',
+};
+
+/**
+ * Counts read as English, or they read as a bug.
+ *
+ * "1 plans" and "1 frontier points" shipped on more than one surface, which is
+ * what happens when every call site re-implements the ternary. One local
+ * helper, no dependency, and a count can never disagree with its noun again.
+ */
+const pluralise = (n: number, singular: string, plural = `${singular}s`): string =>
+  `${n} ${n === 1 ? singular : plural}`;
+
+/**
+ * A leg's kind, said in words.
+ *
+ * Every collecting leg is SIGNING, so printing the raw kind beside the city
+ * repeated the city and told the reader nothing. The terminal RETURN leg is the
+ * one that genuinely differs -- no signers, no fee, and it is the journey home
+ * rather than a stop -- so that is the distinction the row now draws.
+ */
+const LEG_KIND_LABEL: Readonly<Record<LegKind, string>> = {
+  SIGNING: 'Signing stop',
+  TRANSFER: 'Transfer',
+  AUTHENTICATION: 'Authentication',
+  RETURN: 'Journey home',
+};
+
+const legHeadline = (leg: PlanLeg): string =>
+  leg.kind === 'RETURN' ? 'Return to the desk' : leg.city;
+
+const legSubline = (leg: PlanLeg): string => {
+  if (leg.kind === 'RETURN') return `Journey home · from ${leg.city}`;
+  if (leg.signerIds.length > 0) {
+    return `${LEG_KIND_LABEL[leg.kind]} · ${pluralise(leg.signerIds.length, 'signature')}`;
+  }
+  return LEG_KIND_LABEL[leg.kind];
 };
 
 const LAYERS = ['EVENT', 'SIGNER', 'TRANSFER'] as const;
@@ -218,6 +255,25 @@ function VerdictBanner({
   switch (planning.kind) {
     case 'FEASIBLE': {
       const best = planning.plans[0];
+      // A set with nothing left to obtain still solves -- the solver returns a
+      // route of zero legs, at zero cost, completing today. That is a correct
+      // answer to an empty question, and rendering it as a plan produces the
+      // "$0 all-in, 0 days elapsed" nonsense. Say what is actually true.
+      if (best.legs.length === 0) {
+        return (
+          <BannerShell
+            tone="positive"
+            eyebrow="Nothing to route"
+            headline={<>Every member of this set is already on the object</>}
+          >
+            <p>
+              There is no route to plan, because there is nothing left to obtain. What remains is a
+              finishing and authentication decision, not a logistics one &mdash; so there is no cost, no
+              itinerary and no uplift to quote here.
+            </p>
+          </BannerShell>
+        );
+      }
       return (
         <BannerShell
           tone="positive"
@@ -231,10 +287,9 @@ function VerdictBanner({
           <p>
             {planning.plans.length === 1
               ? 'One route survives every constraint.'
-              : `${planning.plans.length} routes survive every constraint, ranked below by net uplift.`}{' '}
-            The recommended plan collects {best.signersObtained.length}{' '}
-            {best.signersObtained.length === 1 ? 'signature' : 'signatures'} across {best.legs.length}{' '}
-            {best.legs.length === 1 ? 'leg' : 'legs'} and returns the object home{' '}
+              : `${pluralise(planning.plans.length, 'route')} survive every constraint, ranked below by net uplift.`}{' '}
+            The recommended plan collects {pluralise(best.signersObtained.length, 'signature')} across{' '}
+            {pluralise(best.legs.length, 'leg')} and returns the object home{' '}
             <Countdown to={best.completionDay} now={NOW} /> — with{' '}
             {deadlineDay - best.completionDay} days of slack against your deadline.
           </p>
@@ -574,7 +629,14 @@ function LegCard({ leg, nameOf }: { readonly leg: PlanLeg; readonly nameOf: (id:
           <span className="font-mono text-[10px] tracking-[0.14em] text-ink-faint uppercase">
             Leg {leg.index + 1}
           </span>
-          <h4 className="font-display text-base leading-tight font-semibold text-ink">{leg.city}</h4>
+          <div>
+            <h4 className="font-display text-base leading-tight font-semibold text-ink">
+              {legHeadline(leg)}
+            </h4>
+            <p className="mt-0.5 font-mono text-[10px] tracking-[0.08em] text-ink-faint uppercase">
+              {legSubline(leg)}
+            </p>
+          </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {leg.authTier ? <Badge variant="info">{TIER_LABEL[leg.authTier]}</Badge> : null}
@@ -596,7 +658,11 @@ function LegCard({ leg, nameOf }: { readonly leg: PlanLeg; readonly nameOf: (id:
             Signatures collected
           </p>
           <p className="mt-1 text-sm leading-6 text-ink">
-            {leg.signerIds.map((s) => nameOf(s as string)).join(', ')}
+            {leg.signerIds.length === 0
+              ? leg.kind === 'RETURN'
+                ? 'None — this leg carries the object home, insured.'
+                : 'None'
+              : leg.signerIds.map((s) => nameOf(s as string)).join(', ')}
           </p>
           <p className="mt-3 font-mono text-[10px] tracking-[0.1em] text-ink-faint uppercase">
             Custody
@@ -624,22 +690,43 @@ function LegCard({ leg, nameOf }: { readonly leg: PlanLeg; readonly nameOf: (id:
 
       <p className="border-t border-rule px-4 py-2.5 text-xs leading-5 text-ink-muted">
         {leg.rationale}
-        {leg.rejectedAlternative ? (
-          <>
-            {' '}
-            Best rejected alternative: {leg.rejectedAlternative}
-            {leg.rejectedDeltaCents !== null ? (
-              <>
-                {' ('}
-                <Money cents={leg.rejectedDeltaCents} />
-                {' worse)'}
-              </>
-            ) : null}
-            .
-          </>
-        ) : null}
+        <RejectedNote leg={leg} />
       </p>
     </li>
+  );
+}
+
+/**
+ * The best rejected alternative for a leg, worded honestly.
+ *
+ * The delta is all-in, not a fee comparison, so a NEGATIVE delta is a real and
+ * interesting case: the other window quoted less in fees and still lost, on
+ * transfer or on timing. Printing "worse" over a negative number would be a
+ * lie, so each sign gets its own sentence.
+ */
+function RejectedNote({ leg }: { readonly leg: PlanLeg }) {
+  if (leg.rejectedAlternative === null || leg.rejectedAlternative === '') return null;
+  const delta = leg.rejectedDeltaCents;
+  return (
+    <>
+      {' '}
+      Rejected: {leg.rejectedAlternative}
+      {delta === null ? (
+        '.'
+      ) : delta > 0 ? (
+        <>
+          {' — '}
+          <Money cents={delta} /> more, all in.
+        </>
+      ) : delta < 0 ? (
+        <>
+          {' — '}
+          <Money cents={-delta} /> cheaper on fees, but it lost this leg on transfer or timing.
+        </>
+      ) : (
+        <>{' — the same money all in; this one wins on timing.'}</>
+      )}
+    </>
   );
 }
 
@@ -729,6 +816,18 @@ export default async function PlannerCasePage({
 
   const perWeek = savingsPerWeekCents(frontier);
   const unrecoverable = contingencies.filter((c) => !c.recoverable);
+
+  // A closed set still solves: with no targets the solver returns a route of
+  // zero legs, at zero cost, completing today, and every downstream panel then
+  // renders "$0 all-in, 0 days elapsed" over an empty table. The engine is not
+  // wrong -- the question was empty -- so the honest fix is here, in the view.
+  const nothingToRoute =
+    planning.kind === 'FEASIBLE' && selected !== null && selected.legs.length === 0;
+
+  // The itinerary reconciles: the terminal RETURN leg carries the journey home,
+  // so the leg totals add up to the headline route total rather than falling
+  // short of it by the cost of getting the object back.
+  const legTotalCents = (selected?.legs ?? []).reduce((acc, leg) => acc + leg.totalCents, 0);
 
   const timelineLegs: readonly TimelineLeg[] = (selected?.legs ?? []).map((leg) => {
     const { start, end } = legDays(leg);
@@ -898,7 +997,7 @@ export default async function PlannerCasePage({
       </div>
 
       {/* ---------------------------------------------------------- 2. plans */}
-      {plans.length > 0 ? (
+      {plans.length > 0 && !nothingToRoute ? (
         <section className="mt-12">
           <SectionHeading
             eyebrow="Ranked routes"
@@ -928,7 +1027,7 @@ export default async function PlannerCasePage({
       ) : null}
 
       {/* ------------------------------------------------------ 3. itinerary */}
-      {selected ? (
+      {selected && !nothingToRoute ? (
         <section className="mt-12">
           <SectionHeading
             eyebrow="Itinerary"
@@ -943,8 +1042,8 @@ export default async function PlannerCasePage({
               completionDay={selected.completionDay}
             />
             <figcaption className="mt-2 text-xs leading-5 text-ink-muted">
-              {selected.legs.length} {selected.legs.length === 1 ? 'leg' : 'legs'} over{' '}
-              {selected.elapsedDays} days, finishing <DateText day={selected.completionDay} /> —{' '}
+              {pluralise(selected.legs.length, 'leg')} over{' '}
+              {pluralise(selected.elapsedDays, 'day')}, finishing <DateText day={selected.completionDay} /> —{' '}
               {selected.completionDay <= detail.deadlineDay
                 ? `${detail.deadlineDay - selected.completionDay} days inside the deadline.`
                 : `${selected.completionDay - detail.deadlineDay} days past the deadline.`}
@@ -965,15 +1064,31 @@ export default async function PlannerCasePage({
               <Money cents={selected.costCents} />
             </span>
           </div>
+          <p className="mt-2 max-w-prose text-xs leading-5 text-ink-muted">
+            {legTotalCents === selected.costCents ? (
+              <>
+                The {pluralise(selected.legs.length, 'leg')} above sum to exactly this figure. The
+                journey home is a leg of its own, so the itinerary reconciles to its own total
+                instead of quietly omitting the cost of getting the object back.
+              </>
+            ) : (
+              <>
+                The legs above sum to <Money cents={legTotalCents} />; the difference against the
+                route total is expected monetary loss, which is priced on the route rather than on
+                any one leg.
+              </>
+            )}
+          </p>
         </section>
       ) : null}
 
       {/* ------------------------------------------------------- 4. frontier */}
+      {nothingToRoute ? null : (
       <section className="mt-12">
         <SectionHeading
           eyebrow="Cost versus date"
           title="What patience is worth"
-          description="An epsilon-constraint sweep: the cost solve re-run under progressively tighter completion caps. Every point is exactly optimal under its own cap, so this is a frontier rather than a handful of scalar optima."
+          description="An epsilon-constraint sweep, run downwards: the cost solve is repeated under progressively TIGHTER completion caps, asking what it would cost to finish sooner. Every point is exactly optimal under its own cap, so this is a frontier rather than a handful of scalar optima."
         />
         {frontier.length > 0 ? (
           <figure className="mt-5">
@@ -981,38 +1096,44 @@ export default async function PlannerCasePage({
             <figcaption className="mt-3 max-w-prose text-sm leading-6 text-ink-muted">
               {frontier.length === 1 ? (
                 <>
-                  <strong className="font-semibold text-ink">One achievable completion date.</strong>{' '}
-                  The sweep tried every cap between the recommended date and your deadline and each
-                  one returns this same route, so there is no later, cheaper date to trade against.
-                  Patience buys nothing here — take it.
+                  <strong className="font-semibold text-ink">
+                    There is no faster route to buy.
+                  </strong>{' '}
+                  The sweep asks the only question worth asking of an optimum — what would it cost
+                  to finish sooner — by capping completion a week earlier, then earlier again. Not
+                  one tighter cap solves at all, so this single point is the whole curve. That
+                  usually means the plan is a single leg, or the binding signing window simply
+                  cannot move: no amount of money brings the date forward.
                 </>
               ) : perWeek !== null && perWeek > 0 ? (
                 <>
                   <strong className="font-semibold text-ink">
-                    Each extra week of patience saves about <Money cents={perWeek} />.
+                    Finishing a week sooner costs about <Money cents={perWeek} />.
                   </strong>{' '}
-                  The frontier falls to the right because waiting lets the route reach a nearer
-                  event or a cheaper channel instead of paying for speed.
+                  The frontier rises to the left because speed has to be bought: a tighter cap
+                  forces the route onto a nearer, dearer window or a faster channel. Read the other
+                  way, that is what each extra week of patience is worth.
                 </>
               ) : perWeek !== null && perWeek < 0 ? (
                 <>
                   <strong className="font-semibold text-ink">
-                    Waiting costs about <Money cents={-perWeek} /> a week here.
+                    Finishing sooner is about <Money cents={-perWeek} /> a week cheaper here.
                   </strong>{' '}
-                  The cheap windows are the early ones; delay pushes the route onto more expensive
-                  supply.
+                  Unusual, and worth reading twice: the cheap supply is early, so the tighter caps
+                  land on it and the later dates pay more. Take the earliest date on the curve.
                 </>
               ) : (
                 <>
-                  <strong className="font-semibold text-ink">Patience buys nothing here.</strong>{' '}
-                  Cost is flat across every achievable date, so take the earliest one.
+                  <strong className="font-semibold text-ink">Speed is free here.</strong>{' '}
+                  Cost is flat across every date the sweep could reach, so take the earliest one.
                 </>
               )}{' '}
               {frontier.length > 1 ? (
                 <>
-                  {frontier.length} achievable dates, from{' '}
+                  {pluralise(frontier.length, 'achievable date')}, from{' '}
                   <DateShort day={frontier[0].completionDay} /> to{' '}
-                  <DateShort day={frontier[frontier.length - 1].completionDay} />.{' '}
+                  <DateShort day={frontier[frontier.length - 1].completionDay} />, the latest being
+                  the unconstrained cost optimum.{' '}
                 </>
               ) : null}
               The cost axis does not start at zero — the question is the spread between these
@@ -1021,11 +1142,12 @@ export default async function PlannerCasePage({
           </figure>
         ) : selected ? (
           <p className="mt-5 max-w-prose rounded-sm border border-dashed border-rule-strong bg-paper-raised px-4 py-5 text-sm leading-6 text-ink-muted">
-            No curve to draw, and the reason is itself the answer. The sweep steps a completion cap
-            out from the recommended date to your deadline, and this route has only{' '}
-            {detail.deadlineDay - selected.completionDay} days of slack — not enough room for a
-            second cap, so there is no later date to trade cost against. Push the deadline out in
-            the sandbox below and the frontier appears.
+            No curve to draw, and the reason is itself the answer. The sweep caps completion
+            progressively earlier than the recommended date and re-solves, so a curve exists only
+            where a faster route exists. Here none does: the recommended date is the earliest this
+            set can be closed at any price, because the plan has no leg that could be brought
+            forward and the binding signing window will not move. Moving your deadline does not
+            change that — a later deadline cannot make a route finish sooner.
           </p>
         ) : (
           <p className="mt-5 max-w-prose rounded-sm border border-dashed border-rule-strong bg-paper-raised px-4 py-5 text-sm leading-6 text-ink-muted">
@@ -1035,9 +1157,10 @@ export default async function PlannerCasePage({
           </p>
         )}
       </section>
+      )}
 
       {/* ---------------------------------------------------- 5. contingency */}
-      {contingencies.length > 0 ? (
+      {contingencies.length > 0 && !nothingToRoute ? (
         <section className="mt-12">
           <SectionHeading
             eyebrow="Contingency"
@@ -1093,7 +1216,7 @@ export default async function PlannerCasePage({
       ) : null}
 
       {/* ----------------------------------------------------------- 6. risk */}
-      {selected ? (
+      {selected && !nothingToRoute ? (
         <section className="mt-12">
           <SectionHeading
             eyebrow="Risk decomposition"
