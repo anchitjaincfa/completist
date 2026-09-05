@@ -33,6 +33,14 @@ import {
 
 /* --------------------------------------------------------------- metadata */
 
+/**
+ * Every signer is prerendered, and nothing outside that list exists.
+ * `dynamicParams = false` turns an unknown id into a real 404 rather than a
+ * cached not-found page served with a 200 — which reads as a working page to
+ * anything that checks status codes.
+ */
+export const dynamicParams = false;
+
 export function generateStaticParams() {
   return world.signers.map((signer) => ({ signerId: signer.id as string }));
 }
