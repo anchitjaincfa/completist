@@ -335,7 +335,7 @@ describe('input-order independence', () => {
    * by (startSlot, endSlot, id) at the top of `solve()`, the same way `targets`
    * is already normalised. Cost is O(n log n) once per solve.
    */
-  it.fails('KNOWN BUG: is NOT invariant to permutation of the opportunities array', () => {
+  it('is invariant to permutation of the opportunities array (regression)', () => {
     const a = makeSigner('a');
     const b = makeSigner('b');
     const early = makeOpportunity('early', {
