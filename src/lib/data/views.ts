@@ -73,22 +73,33 @@ export function completabilityOf(item: Item, set: RecognizedSet): Completability
     if (nextDays === null || d < nextDays) { nextDays = d; nextSigner = m; }
   }
 
-  const verdict = tainted.length > 0
-    ? 'PERMANENTLY_IMPAIRED'
-    : closed.length > 0
-      ? 'PERMANENTLY_INCOMPLETE'
+  // PARTIAL_ONLY was unreachable in the first version -- both arms of the last
+  // ternary returned FULLY_COMPLETABLE, so a set with one closed window and
+  // three open ones was reported identically to one that is wholly dead. The
+  // distinction is the useful one: you can still IMPROVE that item, you simply
+  // can never finish it.
+  const verdict: CompletabilityReport['verdict'] =
+    tainted.length > 0
+      ? 'PERMANENTLY_IMPAIRED'
       : missing.length === 0
         ? 'FULLY_COMPLETABLE'
-        : 'FULLY_COMPLETABLE';
+        : closed.length === 0
+          ? 'FULLY_COMPLETABLE'
+          : closed.length === missing.length
+            ? 'PERMANENTLY_INCOMPLETE'
+            : 'PARTIAL_ONLY';
 
+  const closedNames = closed.map((c) => signerById(c)?.name ?? 'A member').join(' and ');
   const explanation =
-    tainted.length > 0
+    verdict === 'PERMANENTLY_IMPAIRED'
       ? `A signature on this item is not genuine. It occupies a position on a finite surface and cannot be removed, so this set can never be presented as clean — however many more signatures are added.`
-      : closed.length > 0
-        ? `${closed.map((c) => signerById(c)?.name ?? 'A member').join(' and ')} no longer signs. This set cannot be completed at any price, which is exactly why complete examples carry a premium.`
-        : missing.length === 0
-          ? `Every member of this set is present and clean.`
-          : `${missing.length} of ${set.members.length} still to obtain, all with reachable windows.`;
+      : verdict === 'PERMANENTLY_INCOMPLETE'
+        ? `${closedNames} no longer signs. This set cannot be completed at any price, which is exactly why complete examples carry a premium.`
+        : verdict === 'PARTIAL_ONLY'
+          ? `${closedNames} no longer signs, so this set can never be finished — but ${missing.length - closed.length} of the ${missing.length} outstanding signatures are still reachable. The item can be improved; it cannot be closed.`
+          : missing.length === 0
+            ? `Every member of this set is present and clean.`
+            : `${missing.length} of ${set.members.length} still to obtain, all with reachable windows.`;
 
   return {
     simulated: true, verdict, setId: set.id,
