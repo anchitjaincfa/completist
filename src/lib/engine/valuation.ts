@@ -300,7 +300,16 @@ export function valueItem(input: ValueItemInput): Valuation {
   // not just a tainted MEMBER: the premium is paid for a clean provenance
   // narrative and a forgery on the same surface ends that narrative.
   const anyTainted = tainted.length > 0;
-  const atClosure = missingMembers.length === 0 && !anyTainted;
+  // The closure premium is paid by complete-set collectors, and a complete-set
+  // collector does not buy a piece inscribed to someone else. So personalisation
+  // SUPPRESSES the premium outright rather than merely discounting it.
+  //
+  // This is the mechanism that lets completion destroy value, and it is why
+  // "sell it as it stands" is the right call on an inscribed item: finishing
+  // the set costs real fees and travel to reach a prize that will never land.
+  // The alternative -- tuning a crowding slope until one fixture flips -- was
+  // fitting the model to a case rather than to the market.
+  const atClosure = missingMembers.length === 0 && !anyTainted && !item.personalised;
   const premiumCents = atClosure ? set.closurePremiumCents : 0;
 
   lines.push({
@@ -309,7 +318,11 @@ export function valueItem(input: ValueItemInput): Valuation {
       ? `all ${set.members.length} members present and good`
       : anyTainted
         ? `suppressed: ${tainted.length} tainted cell(s) on the object`
-        : `not at closure: ${missingMembers.length} of ${set.members.length} member(s) outstanding`,
+        : item.personalised && missingMembers.length === 0
+          ? 'suppressed: the piece is inscribed to a named recipient, and a complete-set buyer will not take it'
+          : item.personalised
+            ? `unreachable: ${missingMembers.length} outstanding, and the inscription would suppress the premium even at closure`
+            : `not at closure: ${missingMembers.length} of ${set.members.length} member(s) outstanding`,
     amountCents: premiumCents,
     kind: 'SET_PREMIUM',
     signerId: null,
