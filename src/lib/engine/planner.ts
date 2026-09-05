@@ -238,18 +238,42 @@ function toPlan(
 function sweepFrontier(req: PlanRequest, best: SolvedRoute): readonly FrontierPoint[] {
   const points: FrontierPoint[] = [];
   const seen = new Set<number>();
-  for (let cap = best.completionDay; cap <= req.deadlineDay; cap = addDays(cap, 21)) {
-    const r = solve(toSolveInput(req, cap), 'COST');
-    if (r.kind !== 'SOLVED') continue;
-    if (seen.has(r.route.completionDay)) continue;
-    seen.add(r.route.completionDay);
+
+  const push = (r: SolvedRoute) => {
+    if (seen.has(r.completionDay)) return;
+    seen.add(r.completionDay);
     points.push({
-      completionDay: r.route.completionDay,
-      costCents: r.route.costCents,
-      netUpliftCents: req.completedValueCents - req.currentValueCents - r.route.costCents,
-      legCount: r.route.legs.length,
+      completionDay: r.completionDay,
+      costCents: r.costCents,
+      netUpliftCents: req.completedValueCents - req.currentValueCents - r.costCents,
+      legCount: r.legs.length,
     });
+  };
+  push(best);
+
+  // Sweep TIGHTER caps, not looser ones.
+  //
+  // The first version swept from the cost-optimal completion day out towards
+  // the deadline, which is the wrong direction and produced a flat, usually
+  // single-point curve: the unconstrained cost optimum is already the global
+  // minimum, so allowing MORE time can never beat it. The trade-off the
+  // operator is actually buying lives on the other side -- pay more to finish
+  // sooner. So cap completion progressively earlier and record what speed costs.
+  const floor = req.asOf;
+  let cap = addDays(best.completionDay, -7);
+  let misses = 0;
+  while (cap > floor && misses < 6 && points.length < 24) {
+    const r = solve(toSolveInput(req, cap), 'COST');
+    if (r.kind === 'SOLVED') {
+      push(r.route);
+      misses = 0;
+      cap = addDays(r.route.completionDay, -7);
+    } else {
+      misses++;
+      cap = addDays(cap, -14);
+    }
   }
+
   return sorted(points, byNumber((p) => p.completionDay));
 }
 
