@@ -243,36 +243,38 @@ export function caseDetail(id: CaseId, scenario: Scenario = EMPTY_SCENARIO): Cas
   );
   const planning = planCase(request);
 
-  // Which signature is "the next one" must come from the PLAN, not from
-  // whichever signer id sorts first alphabetically -- and its cost must be the
-  // cost of the leg that actually collects it, not the whole route divided by
-  // the number of targets. The earlier version compared the marginal value of
-  // the cheapest signer against the average cost of all of them, and that
-  // mismatched comparison was what emitted SELL_AS_IS.
-  const firstLeg =
-    (planning.kind === 'FEASIBLE' && planning.plans[0]?.legs[0]) ||
-    (planning.kind === 'PARTIAL' && planning.best.legs[0]) ||
-    null;
+  // What the do-no-harm gate is actually being asked.
+  //
+  // Its strongest verdict, SELL_AS_IS, means "do not complete this at all", so
+  // it has to be decided on the WHOLE completion: total uplift against total
+  // route cost. Two earlier versions got the scope wrong in opposite
+  // directions -- first comparing the marginal value of whichever signer
+  // sorted first alphabetically against the whole route cost divided by the
+  // number of targets, then comparing one leg's value against that same leg's
+  // cost. The second is at least apples-to-apples, but it still answered a
+  // different question from the one the verdict claims to answer: a first leg
+  // can be uneconomic on its own while the completed set is comfortably
+  // profitable, which is exactly what shipped -- "the next signature costs
+  // more than it adds" printed above a plan showing +$177 net uplift.
+  const bestPlan =
+    (planning.kind === 'FEASIBLE' ? planning.plans[0] : null) ??
+    (planning.kind === 'PARTIAL' ? planning.best : null);
 
-  const plannedNext = firstLeg?.signerIds ?? [];
+  const completionUpliftCents = bestPlan ? bestPlan.upliftCents : null;
+  const completionCostCents = bestPlan ? bestPlan.costCents : null;
+
+  // Still reported on its own terms: what one more signature is worth, for the
+  // signature the plan actually collects first.
+  const plannedNext = bestPlan?.legs.find((l) => l.signerIds.length > 0)?.signerIds ?? [];
   const nextTarget = plannedNext[0] ?? completability.missing[0] ?? null;
-
-  // Value of every signature that first leg collects, against that leg's cost.
   const marginalNextCents = nextTarget
     ? marginalValueOfAdding(item, set, nextTarget, 'WITNESSED', signers)
     : null;
 
-  const legValueCents = plannedNext.length > 0
-    ? plannedNext.reduce(
-        (sum, s) => sum + marginalValueOfAdding(item, set, s, 'WITNESSED', signers), 0)
-    : marginalNextCents;
-
-  const marginalCost = firstLeg ? firstLeg.totalCents : null;
-
   const harm = assessHarm({
     item, set, signers, valuation,
-    marginalValueCents: legValueCents,
-    marginalCostCents: marginalCost,
+    marginalValueCents: completionUpliftCents,
+    marginalCostCents: completionCostCents,
     signatureSpreadDays: signatureSpreadDays(kase),
   });
 
