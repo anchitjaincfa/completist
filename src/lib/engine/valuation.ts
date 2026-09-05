@@ -123,6 +123,17 @@ export const PLACEMENT_HARM_BPS: Readonly<Record<PlacementPreset, number>> = {
   ACROSS_ARTWORK: 1500,
 };
 
+/** How many signatures each placement carries before crowding starts to bite. */
+export const PLACEMENT_COMFORT: Readonly<Record<PlacementPreset, number>> = {
+  BALANCED: 8,
+  BORDER_ONLY: 6,
+  CROWDED_CORNER: 2,
+  ACROSS_ARTWORK: 3,
+};
+
+/** Each signature past comfort adds this share of the base placement harm. */
+export const PLACEMENT_ESCALATION_BPS = 6000;
+
 /** Harm: a personalised item has a market of exactly one buyer. */
 export const PERSONALISATION_HARM_BPS = 2200;
 
@@ -337,16 +348,31 @@ export function valueItem(input: ValueItemInput): Valuation {
     });
   }
 
+  // Placement harm SCALES WITH SIGNATURE DENSITY.
+  //
+  // A flat rate here was a real modelling hole: it meant adding names to a
+  // crowded corner cost exactly what one name cost, so completion could never
+  // destroy value through placement -- which is the central claim of the
+  // do-no-harm gate. A constrained surface is finite; each signature past the
+  // point where it stays legible costs more than the last, and that is exactly
+  // why a completed item can be worth less than the partial it came from.
   const placementBps = PLACEMENT_HARM_BPS[item.placement];
   if (placementBps > 0) {
-    const amount = -applyBps(harmBasis, placementBps);
+    const occupied = ranked.length + tainted.length;
+    const excess = Math.max(0, occupied - PLACEMENT_COMFORT[item.placement]);
+    const escalatedBps =
+      placementBps + Math.trunc((placementBps * excess * PLACEMENT_ESCALATION_BPS) / 10000);
+    const amount = -applyBps(harmBasis, escalatedBps);
     harmTotal += amount;
     lines.push({
       label: 'Placement',
       detail:
-        item.placement === 'ACROSS_ARTWORK'
+        (item.placement === 'ACROSS_ARTWORK'
           ? 'signatures run across the printed image; the object is being defaced by its own completion'
-          : 'signatures are concentrated in one corner rather than distributed across the field',
+          : 'signatures are concentrated in one corner rather than distributed across the field') +
+        (excess > 0
+          ? ` — ${occupied} names on a surface comfortable with ${PLACEMENT_COMFORT[item.placement]}, so each further name costs more than the last`
+          : ''),
       amountCents: amount,
       kind: 'HARM',
       signerId: null,
