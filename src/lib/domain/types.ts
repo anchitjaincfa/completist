@@ -2,13 +2,15 @@
  * THE DOMAIN CONTRACT.
  *
  * Every agent reads these types and none may change them. All money is Cents,
- * all dates are EpochDay, all ids are branded. Where a field could plausibly be
- * modelled two ways, the comment says which way it IS, because an ambiguity
- * here becomes two incompatible implementations that both typecheck.
+ * all scheduling is Slot, all dates are EpochDay, all hazards are Ppm, all ids
+ * are branded. Where a field could plausibly be modelled two ways, the comment
+ * says which way it IS -- an ambiguity here becomes two incompatible
+ * implementations that both typecheck.
  */
 
 import type { Cents } from '../core/money';
-import type { EpochDay } from '../core/time';
+import type { EpochDay, Slot } from '../core/time';
+import type { Ppm } from '../core/hazard';
 import type {
   CaseId, ChannelId, CompId, EventId, ItemId, ListingId,
   OpportunityId, PropertyId, RunnerId, SetId, SignerId,
@@ -17,16 +19,16 @@ import type {
 /* ------------------------------------------------------------------ people */
 
 /**
- * Signer lifecycle. This is the spine of the "closing windows" thesis: a
- * partially-signed item is a decaying option, and these states are the clock.
+ * Signer lifecycle -- the spine of the "closing windows" thesis. A partially
+ * signed item is a decaying option and these states are the clock.
  */
 export type SignerStatus =
-  | 'ACTIVE'          // signs at general conventions
-  | 'EXCLUSIVE_ONLY'  // contractually locked to one channel, at any price
-  | 'PRIVATE_ONLY'    // only brokered private signings
-  | 'HEALTH_LIMITED'  // appearances curtailed; window closing fast
-  | 'RETIRED'         // no longer signs; window closed
-  | 'DECEASED';       // window closed permanently
+  | 'ACTIVE'
+  | 'EXCLUSIVE_ONLY'   // contractually locked to one channel, at any price
+  | 'PRIVATE_ONLY'     // brokered private signings only
+  | 'HEALTH_LIMITED'   // appearances curtailed; window closing fast
+  | 'RETIRED'          // window closed
+  | 'DECEASED';        // window closed permanently
 
 export type SignerTier = 'PRINCIPAL' | 'SUPPORTING' | 'CREW' | 'GRAIL';
 
@@ -35,18 +37,19 @@ export interface Signer {
   readonly name: string;
   readonly tier: SignerTier;
   readonly status: SignerStatus;
-  /** Null unless status is RETIRED or DECEASED. Drives the decay curve. */
+  /** Non-null for RETIRED/DECEASED. Drives the completability-decay curve. */
   readonly windowClosedOn: EpochDay | null;
-  /** Channel this signer is locked to, when status is EXCLUSIVE_ONLY. */
+  /** Set when status is EXCLUSIVE_ONLY. A hard feasibility constraint. */
   readonly exclusiveTo: ChannelId | null;
-  /** Typical per-signature fee. Actual fee is per-opportunity. */
   readonly typicalFeeCents: Cents;
-  /** Refusal / no-show hazard, in micro-nats of -log(success). Integer. */
-  readonly refusalHazardMicroNats: number;
-  /** Formats this signer declines outright (e.g. will not sign posters). */
+  /** Refusal / no-show hazard. RECOVERABLE: reported, never optimized. */
+  readonly refusalHazardPpm: Ppm;
   readonly declinesFormats: readonly ItemFormat[];
-  /** Signers who will not personalise; affects the instruction card. */
   readonly refusesPersonalisation: boolean;
+  /** Standalone marginal value of this signature, PRE-TIER.
+   *  Pre-tier is load-bearing: it makes the diminishing-returns rank a
+   *  constant of the set, which is what keeps the uplift fold separable. */
+  readonly standaloneValueCents: Cents;
   readonly notes: string;
 }
 
@@ -64,19 +67,13 @@ export interface Property {
   readonly roster: readonly SignerId[];
 }
 
-/**
- * A RECOGNIZED SET.
- *
- * The market prices a canonical set ("the hero five", "surviving cast"), never
- * the full credit list. Which set you are completing is a real strategic
- * decision, so it is first-class data rather than an implicit choice.
- */
+/** The market prices a canonical set, never the full credit list. */
 export interface RecognizedSet {
   readonly id: SetId;
   readonly propertyId: PropertyId;
   readonly name: string;
   readonly members: readonly SignerId[];
-  /** Premium applied ONLY at exact closure of this set. */
+  /** Applied ONLY at exact closure of this set. */
   readonly closurePremiumCents: Cents;
   readonly blurb: string;
 }
@@ -87,32 +84,38 @@ export type ItemFormat =
   | 'ONE_SHEET_POSTER' | 'MINI_POSTER' | 'PHOTO_8X10' | 'SCRIPT'
   | 'HELMET' | 'BALL' | 'JERSEY' | 'VINYL_SLEEVE' | 'TRADING_CARD' | 'CEL';
 
-/** Object condition. Deliberately SEPARATE from signature quality: the two are
- *  graded on unrelated scales and conflating them was a real modelling bug. */
+/** Object condition. Deliberately SEPARATE from signature quality -- the two
+ *  are graded on unrelated scales and conflating them was a real bug. */
 export type ObjectCondition = 'MINT' | 'NEAR_MINT' | 'VERY_FINE' | 'FINE' | 'GOOD' | 'POOR';
 
-/** How a signature was authenticated. Ordered weakest to strongest. */
+/** Weakest to strongest. Determines the tier factor on a signature's value. */
 export type AuthTier = 'UNAUTHENTICATED' | 'OPINION' | 'WITNESSED';
 
+export const AUTH_TIER_ORDER: Readonly<Record<AuthTier, number>> = {
+  UNAUTHENTICATED: 0, OPINION: 1, WITNESSED: 2,
+};
+
 /**
- * Per-signer presence on an item. THREE states, not two.
+ * Per-signer presence. THREE states, not two.
  *
- * TAINTED is the state the first version of this model was missing. A
- * signature judged not-genuine is an unremovable defect on a finite surface:
- * it occupies the position, it taints the item's provenance narrative, and it
- * is neither covered nor coverable. A "complete" item with one forged
+ * PRESENT_TAINTED is a signature judged not genuine: an unremovable defect on
+ * a finite surface. It occupies the position, taints the provenance narrative,
+ * and is neither covered nor coverable. A "complete" item with one forged
  * signature is worth LESS than a clean partial one, permanently.
+ *
+ * CONTRACT: taint is an INBOUND property of the item, discovered at TRIAGE.
+ * It is NEVER a dimension of the planner's bitmask. As a route outcome it
+ * would take the state space to 7^n.
  */
 export type SignaturePresence = 'ABSENT' | 'PRESENT_GOOD' | 'PRESENT_TAINTED';
 
 export interface SignatureCell {
   readonly signerId: SignerId;
   readonly presence: SignaturePresence;
-  /** Null when ABSENT. 1-10, PSA-style. Distinct from ObjectCondition. */
+  /** Null when ABSENT. 1-10. Distinct scale from ObjectCondition. */
   readonly quality: number | null;
-  /** Null when ABSENT. */
   readonly authTier: AuthTier | null;
-  /** Simulated LOA reference. Always SIM- prefixed; never a plausible real cert. */
+  /** Always SIM- prefixed. Never a plausible real third-party cert number. */
   readonly loaRef: string | null;
   readonly note: string;
 }
@@ -122,81 +125,87 @@ export type PlacementPreset = 'BALANCED' | 'CROWDED_CORNER' | 'ACROSS_ARTWORK' |
 export interface Item {
   readonly id: ItemId;
   readonly propertyId: PropertyId;
+  readonly title: string;
   readonly format: ItemFormat;
   readonly objectCondition: ObjectCondition;
   /** Value of the object with no signatures at all. */
   readonly objectBaseCents: Cents;
-  /** Hard market ceiling for this object/format, approached asymptotically. */
+  /** Market ceiling for this object/format. Approached asymptotically. */
   readonly marketCeilingCents: Cents;
   readonly placement: PlacementPreset;
   readonly personalised: boolean;
-  /** One cell per member of the property roster. */
   readonly cells: readonly SignatureCell[];
   readonly acquiredForCents: Cents | null;
-  readonly title: string;
 }
 
 /* ---------------------------------------------------------------- channels */
 
-/**
- * A CHANNEL is how a signature is obtained. Send-in services and private
- * signings are not competitors to this business -- they are supply channels,
- * with different cost, lead time, witness status, and exclusivity.
- */
-export type ChannelKind =
-  | 'CONVENTION'      // a runner attends in person; witnessed by us
-  | 'MAIL_IN'         // shipped to a promoter; occupies the item for a range
-  | 'PRIVATE_SIGNING' // brokered session; premium, high certainty, witnessed
-  | 'AGENT_MAIL';     // via the signer's agent; slow, cheap, unwitnessed
+/** Send-in services and private signings are not competitors -- they are
+ *  supply channels with different cost, lead time, witness status and
+ *  exclusivity. */
+export type ChannelKind = 'CONVENTION' | 'MAIL_IN' | 'PRIVATE_SIGNING' | 'AGENT_MAIL';
 
 export interface Channel {
   readonly id: ChannelId;
   readonly name: string;
   readonly kind: ChannelKind;
-  /** Tier the signature carries when obtained through this channel. */
+  /** Tier a signature carries when obtained through this channel. */
   readonly authTier: AuthTier;
+  /** Loss/damage hazard while the item is in this channel's custody. */
+  readonly custodyHazardPpm: Ppm;
   readonly blurb: string;
 }
 
 /* ----------------------------------------------------------- opportunities */
 
-/**
- * An OPPORTUNITY is a fixed, closed interval during which specific signers can
- * be obtained through one channel.
- *
- * CRITICAL CONTRACT RULE: every opportunity has an immutable (startDay, endDay).
- * The engine NEVER chooses a date. Flexible mail-in windows are pre-expanded at
- * world-generation time into discrete (shipBy, returnOn) instances, and
- * multi-day conventions are pre-expanded into one opportunity per day.
- *
- * Without pre-expansion the "visit order is forced chronological" property is
- * false -- two overlapping flexible windows can be done in either order, with
- * different end locations and therefore different costs -- and the solver's
- * dominance pruning becomes unsound.
- */
 export interface SignerOffer {
   readonly signerId: SignerId;
   readonly feeCents: Cents;
-  /** Surcharge for awkward formats (helmets, one-sheets). */
   readonly formatSurchargeCents: Cents;
 }
 
+/**
+ * An OPPORTUNITY is a fixed half-open slot interval during which specific
+ * signers can be obtained through one channel.
+ *
+ * CONTRACT: the DP never chooses a date. Flexible mail-in windows are expanded
+ * into discrete (shipBy, returnOn) instances, and multi-day conventions into
+ * one opportunity per day-half, by a pure `expand()` pass UPSTREAM of the DP
+ * (not baked into the world file -- that would make derived instance ids a
+ * public API and collide with sandbox overlay ops).
+ *
+ * TEMPORAL FEASIBILITY PREDICATE (the contract; implement exactly this):
+ *
+ *     startSlot(j) >= endSlot(i) + processingSlots(i)
+ *                     + transitSlots(holder, loc(i) -> loc(j))
+ *
+ * with transitSlots >= 1 whenever loc(i) != loc(j), and >= 0 otherwise.
+ *
+ * This predicate is why the visit order is forced: any two opportunities whose
+ * intervals OVERLAP are mutually infeasible in both directions, and any two
+ * that are disjoint have start-order equal to end-order. So sorting by
+ * (startSlot, endSlot, id) is sound -- overlapping pairs are mutual exclusions,
+ * not permutations. Implementing the predicate against startSlot(i), or against
+ * the sort index, yields plans that teleport the item out of a mail-in window.
+ */
 export interface Opportunity {
   readonly id: OpportunityId;
   readonly eventId: EventId;
   readonly channelId: ChannelId;
   readonly label: string;
   readonly city: string;
-  readonly startDay: EpochDay;
-  /** Inclusive. Equals startDay for single-day convention opportunities. */
-  readonly endDay: EpochDay;
-  /** Days after endDay before the item is back in hand and forwardable. */
-  readonly processingDays: number;
+  readonly startSlot: Slot;
+  /** Half-open: the item is occupied for [startSlot, endSlot). */
+  readonly endSlot: Slot;
+  /** Slots after endSlot before the item is back in hand and forwardable. */
+  readonly processingSlots: number;
   readonly admissionCents: Cents;
   readonly offers: readonly SignerOffer[];
-  /** Event-level hazard (cancellation, capacity), charged ONCE per event
-   *  entered -- never per signer, or multi-signer stops are unfairly penalised. */
-  readonly eventHazardMicroNats: number;
+  /** Correlated event-level hazard (cancellation, capacity).
+   *  CONTRACT: charged ONCE per distinct event entered -- i.e. only when
+   *  eventOf(i) !== eventOf(lastTaken). Charging per opportunity would
+   *  double-count it across the days of one multi-day convention. */
+  readonly eventHazardPpm: Ppm;
 }
 
 export interface ConventionEvent {
@@ -205,6 +214,11 @@ export interface ConventionEvent {
   readonly city: string;
   readonly startDay: EpochDay;
   readonly endDay: EpochDay;
+  /** When this event became known. Lets a past `now` reconstruct a past world. */
+  readonly knownAsOf: EpochDay;
+  /** Non-null once cancelled. Case Replay reads the world as of a past day, so
+   *  a since-cancelled convention correctly reappears in the "plan then". */
+  readonly cancelledAsOf: EpochDay | null;
   readonly blurb: string;
 }
 
@@ -215,18 +229,22 @@ export interface Runner {
   readonly name: string;
   readonly homeCity: string;
   readonly dayRateCents: Cents;
-  /** Cities this runner's circuit covers; bounds solver holder candidates. */
+  /** Cities this runner covers. Bounds solver holder candidates per gap.
+   *  CONTRACT: operator (HOME) and COURIER are candidates for EVERY gap
+   *  regardless of circuit -- otherwise holder restriction can manufacture a
+   *  false STRUCTURALLY_INFEASIBLE, the most damaging wrong answer available
+   *  in a product whose headline verdict is "this cannot be completed". */
   readonly circuit: readonly string[];
   readonly bondedToCents: Cents;
   readonly insured: boolean;
-  /** Per-ENGAGEMENT hazard of the runner going dark. Not per leg. */
-  readonly darkHazardMicroNats: number;
+  /** Hazard of going dark. Per ENGAGEMENT, not per leg. */
+  readonly darkHazardPpm: Ppm;
   readonly completedEngagements: number;
   readonly incidents: number;
   readonly blurb: string;
 }
 
-/* -------------------------------------------------------------------- comp */
+/* ------------------------------------------------------------ comps/market */
 
 export interface Comp {
   readonly id: CompId;
@@ -241,9 +259,7 @@ export interface Comp {
   readonly objectCondition: ObjectCondition;
 }
 
-/* ---------------------------------------------------------------- listings */
-
-/** A sourcing candidate: someone selling a partially-signed item cheap. */
+/** A sourcing candidate: a partially-signed item listed cheap. */
 export interface Listing {
   readonly id: ListingId;
   readonly propertyId: PropertyId;
@@ -263,9 +279,18 @@ export type CaseStage =
   | 'SOURCE' | 'TRIAGE' | 'SET' | 'UNDERWRITE'
   | 'PLAN' | 'EXECUTE' | 'FINISH' | 'EXIT';
 
-export type CaseTerminal =
-  | 'SOLD' | 'SOLD_AS_IS' | 'ABANDONED' | 'LOST_IN_TRANSIT'
-  | 'PERMANENTLY_INCOMPLETE' | 'PERMANENTLY_IMPAIRED';
+/** How a case ENDED. Pipeline outcome. Distinct from CompletabilityVerdict --
+ *  an earlier draft had PERMANENTLY_IMPAIRED in both enums, which is a
+ *  textbook seam: one name, two meanings, two agents. */
+export type CaseOutcome =
+  | 'SOLD' | 'SOLD_AS_IS' | 'ABANDONED' | 'LOST_IN_TRANSIT' | 'WRITTEN_OFF';
+
+/** What the ANALYSIS says is achievable. Rendered on the verdict panel. */
+export type CompletabilityVerdict =
+  | 'FULLY_COMPLETABLE'
+  | 'PARTIAL_ONLY'
+  | 'PERMANENTLY_INCOMPLETE'   // a member's window is closed for good
+  | 'PERMANENTLY_IMPAIRED';    // a tainted signature occupies a slot
 
 export type CaseEventKind =
   | 'INTAKE' | 'TRIAGE_RESULT' | 'SET_CHOSEN' | 'UNDERWRITTEN'
@@ -274,11 +299,9 @@ export type CaseEventKind =
   | 'RUNNER_WENT_DARK' | 'ITEM_RECOVERED' | 'AUTHENTICATED'
   | 'FINISHED' | 'LISTED' | 'SETTLED' | 'ABANDONED';
 
-/**
- * Append-only ledger entry. `seq` is monotonic per case and `idempotencyKey`
- * makes a retried append a no-op -- an evidence ledger whose whole value is
- * provenance integrity cannot tolerate duplicate or reordered custody entries.
- */
+/** Append-only ledger entry. `seq` is monotonic per case; `idempotencyKey`
+ *  makes a retried append a no-op. An evidence ledger whose entire value is
+ *  provenance integrity cannot tolerate duplicate or reordered entries. */
 export interface CaseEvent {
   readonly caseId: CaseId;
   readonly seq: number;
@@ -291,7 +314,7 @@ export interface CaseEvent {
   readonly runnerId: RunnerId | null;
   readonly opportunityId: OpportunityId | null;
   readonly amountCents: Cents | null;
-  /** Repo-seeded custody photo. Never an upload -- there is no blob store. */
+  /** Repo-seeded custody image. Never an upload -- there is no blob store. */
   readonly evidenceImage: string | null;
 }
 
@@ -305,7 +328,7 @@ export interface Case {
   readonly consignorName: string;
   readonly consignorSplitBps: number;
   readonly stage: CaseStage;
-  readonly terminal: CaseTerminal | null;
+  readonly outcome: CaseOutcome | null;
   readonly events: readonly CaseEvent[];
 }
 
@@ -320,10 +343,34 @@ export interface World {
   readonly sets: readonly RecognizedSet[];
   readonly channels: readonly Channel[];
   readonly events: readonly ConventionEvent[];
-  readonly opportunities: readonly Opportunity[];
+  /** Base, unexpanded signing windows. `expand()` turns these into
+   *  Opportunity instances upstream of the DP. */
+  readonly windows: readonly SigningWindow[];
   readonly runners: readonly Runner[];
   readonly comps: readonly Comp[];
   readonly listings: readonly Listing[];
   readonly items: readonly Item[];
   readonly cases: readonly Case[];
+}
+
+/**
+ * A base signing window as authored in the world file. Small and auditable.
+ * `expand()` derives Opportunity instances from these, so derived ids never
+ * become a public API and a sandbox SET_FEE op patches exactly one row.
+ */
+export interface SigningWindow {
+  readonly id: EventId;
+  readonly channelId: ChannelId;
+  readonly city: string;
+  readonly openDay: EpochDay;
+  readonly closeDay: EpochDay;
+  /** MAIL_IN windows are flexible and expand at week granularity;
+   *  CONVENTION windows expand to one opportunity per day-half. */
+  readonly flexible: boolean;
+  readonly processingDays: number;
+  readonly admissionCents: Cents;
+  readonly offers: readonly SignerOffer[];
+  readonly eventHazardPpm: Ppm;
+  readonly knownAsOf: EpochDay;
+  readonly cancelledAsOf: EpochDay | null;
 }
